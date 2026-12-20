@@ -76,6 +76,11 @@ class AccountAdmin(UserAdmin):
 
     def get_form(self, request, obj=None, **kwargs):
         form = super().get_form(request, obj, **kwargs)
+        if request.method == "POST":
+            protected = ("role", "is_staff", "is_superuser", "groups", "user_permissions", "password")
+            for name in protected:
+                if name in request.POST and name not in form.base_fields:
+                    raise PermissionDenied
         if "role" in form.base_fields and (obj or not request.user.is_superuser):
             form.base_fields["role"].choices = [(r, User.ROLES[r]) for r in self.managed_roles]
         return form
@@ -89,12 +94,6 @@ class AccountAdmin(UserAdmin):
                 codename__in=("view_user", "add_user", "change_user"),
             )
         return super().formfield_for_manytomany(db_field, request, **kwargs)
-
-    def save_model(self, request, obj, form, change):
-        for name in ("role", "is_staff", "is_superuser", "groups", "user_permissions", "password"):
-            if name in request.POST and name not in form.fields:
-                raise PermissionDenied
-        super().save_model(request, obj, form, change)
 
     @admin.display(description="Mật khẩu")
     def password_link(self, obj):

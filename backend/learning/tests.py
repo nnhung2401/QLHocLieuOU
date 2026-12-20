@@ -86,7 +86,7 @@ class AccountAdminTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         cls.password = get_random_string(32)
-        cls.root = User.objects.create_superuser("rootadmin")
+        cls.root = User.objects.create_superuser("rootadmin", password=cls.password)
         cls.manager = User.objects.create_user(
             "manager", password=cls.password, role=User.ADMIN, is_staff=True,
         )
@@ -104,32 +104,35 @@ class AccountAdminTests(TestCase):
         cls.group = Group.objects.create(name="Nhóm thử")
         cls.group.permissions.add(cls.change)
 
-    def login(self, user, password):
-        return self.client.post("/admin/login/", {
+    def login(self, user, password, client=None):
+        return (client or self.client).post("/admin/login/", {
             "username": user.username, "password": password, "next": self.index,
         })
 
     def assert_login_denied(self, user, password):
-        response = self.login(user, password)
+        client = Client()
+        response = self.login(user, password, client)
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.context["form"].errors)
-        self.assertNotIn("_auth_user_id", self.client.session)
+        self.assertNotIn("_auth_user_id", client.session)
 
-    def account_state(self):
-        return (
-            list(User.objects.order_by("pk").values()),
-            list(User.groups.through.objects.order_by("pk").values()),
-            list(User.user_permissions.through.objects.order_by("pk").values()),
-            list(Group.objects.order_by("pk").values()),
-            list(Group.permissions.through.objects.order_by("pk").values()),
-        )
-
-    def assert_rejected(self, url, data, statuses=(403,)):
-        before = self.account_state()
+    def assert_form_rejected(self, url, data, target=None, error_field=None):
         response = self.client.post(url, data)
-        self.assertIn(response.status_code, statuses)
-        self.assertTrue(before == self.account_state())
-        return response
+        if error_field:
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(error_field, response.context["adminform"].form.errors)
+        else:
+            self.assertEqual(response.status_code, 403)
+
+        if target is None:
+            self.assertFalse(User.objects.filter(username=data["username"]).exists())
+        else:
+            saved = User.objects.get(pk=target.pk)
+            for field in ("username", "first_name", "role", "is_active", "is_staff", "is_superuser"):
+                self.assertEqual(getattr(saved, field), getattr(target, field))
+            self.assertTrue(saved.password == target.password)
+            self.assertFalse(saved.groups.exists())
+            self.assertFalse(saved.user_permissions.exists())
 
     def add_data(self):
         return {
@@ -143,6 +146,32 @@ class AccountAdminTests(TestCase):
         self.assert_login_denied(no_staff, self.password)
         self.assertRedirects(self.login(self.manager, self.password), self.index)
         self.assertEqual(int(self.client.session["_auth_user_id"]), self.manager.pk)
+
+    def test_guest_redirected_to_login(self):
+        for url in (self.index, self.users, self.users + "add/"):
+            self.assertRedirects(self.client.get(url), "/admin/login/?next=" + url)
+        url = self.users + "add/"
+        self.assertRedirects(self.client.post(url, self.add_data()), "/admin/login/?next=" + url)
+        self.assertFalse(User.objects.filter(username="teacher").exists())
+
+    def test_admin_without_model_permissions(self):
+        admin = User.objects.create_user(
+            "limited", password=self.password, role=User.ADMIN, is_staff=True,
+        )
+        self.assertRedirects(self.login(admin, self.password), self.index)
+        self.assertEqual(self.client.get(self.users).status_code, 403)
+        self.assert_form_rejected(self.users + "add/", self.add_data())
+        self.assert_form_rejected(
+            f"{self.users}{self.student.pk}/change/",
+            {"username": "student", "first_name": "Hà", "role": User.STUDENT},
+            self.student,
+        )
+        self.change_own_password(admin)
+
+    def test_superuser_login(self):
+        self.assertRedirects(self.login(self.root, self.password), self.index)
+        self.assertEqual(int(self.client.session["_auth_user_id"]), self.root.pk)
+        self.assertEqual(self.client.get(self.users).status_code, 200)
 
     def test_create_edit_and_lock_lecturer(self):
         self.client.force_login(self.manager)
@@ -186,6 +215,7 @@ class AccountAdminTests(TestCase):
 
     def test_lock_revokes_admin_access(self):
         self.assertRedirects(self.login(self.manager, self.password), self.index)
+        session_key = self.client.session.session_key
         operator = Client()
         operator.force_login(self.root)
         url = f"{self.users}{self.manager.pk}/change/"
@@ -197,18 +227,21 @@ class AccountAdminTests(TestCase):
         self.manager.refresh_from_db()
         self.assertFalse(self.manager.is_active)
         self.assertRedirects(self.client.get(self.users), "/admin/login/?next=" + self.users)
-        self.client.logout()
         self.assert_login_denied(self.manager, self.password)
         data["is_active"] = "on"
         self.assertEqual(operator.post(url, data).status_code, 302)
         self.manager.refresh_from_db()
         self.assertTrue(self.manager.is_active)
-        self.assertRedirects(self.login(self.manager, self.password), self.index)
+        self.assertTrue(self.client.session.session_key == session_key)
+        self.assertEqual(self.client.get(self.users).status_code, 200)
+        self.assertRedirects(self.login(self.manager, self.password, Client()), self.index)
 
     def assert_site_denied(self, user):
         for url in (self.index, self.users, self.users + "add/", "/admin/password_change/"):
             self.assertRedirects(self.client.get(url), "/admin/login/?next=" + url)
-        self.assert_rejected(self.users + "add/", self.add_data(), (302,))
+        url = self.users + "add/"
+        self.assertRedirects(self.client.post(url, self.add_data()), "/admin/login/?next=" + url)
+        self.assertFalse(User.objects.filter(username="teacher").exists())
         self.client.logout()
         self.assert_login_denied(user, self.password)
 
@@ -232,14 +265,14 @@ class AccountAdminTests(TestCase):
         edit = {"username": "student", "role": User.STUDENT, "first_name": "Hà"}
         self.client.force_login(self.viewer)
         self.assertEqual(self.client.get(url).status_code, 200)
-        self.assert_rejected(self.users + "add/", self.add_data())
-        self.assert_rejected(url, edit)
+        self.assert_form_rejected(self.users + "add/", self.add_data())
+        self.assert_form_rejected(url, edit, self.student)
         self.viewer.user_permissions.set([self.add])
         self.assertEqual(self.client.get(self.users).status_code, 403)
-        self.assert_rejected(self.users + "add/", self.add_data())
-        self.assert_rejected(url, edit)
+        self.assert_form_rejected(self.users + "add/", self.add_data())
+        self.assert_form_rejected(url, edit, self.student)
         self.viewer.user_permissions.set([self.change])
-        self.assert_rejected(self.users + "add/", self.add_data())
+        self.assert_form_rejected(self.users + "add/", self.add_data())
         self.assertEqual(self.client.post(url, edit).status_code, 302)
         self.student.refresh_from_db()
         self.assertEqual(self.student.first_name, "Hà")
@@ -250,44 +283,74 @@ class AccountAdminTests(TestCase):
             "is_staff": "on", "is_superuser": "on",
             "groups": [self.group.pk], "user_permissions": [self.change.pk],
         }
-        for url, data in (
-            (self.users + "add/", self.add_data()),
-            (f"{self.users}{self.student.pk}/change/", {"username": "student", "role": User.STUDENT}),
+        edit = {"username": "student", "role": User.STUDENT, "first_name": "Hà"}
+        for url, data, target in (
+            (self.users + "add/", self.add_data(), None),
+            (f"{self.users}{self.student.pk}/change/", edit, self.student),
         ):
             page = self.client.get(url)
             form = page.context["adminform"].form
             self.assertFalse(set(restricted).intersection(form.fields))
             self.assertNotIn(User.ADMIN, dict(form.fields["role"].choices))
             self.assertFalse(self.student.password.encode() in page.content)
-            invalid = self.assert_rejected(url, {**data, "role": User.ADMIN}, (200,))
-            self.assertIn("role", invalid.context["adminform"].form.errors)
+            self.assert_form_rejected(url, {**data, "role": User.ADMIN}, target, "role")
             for field, value in restricted.items():
                 with self.subTest(url=url, field=field):
-                    self.assert_rejected(url, {**data, field: value})
+                    self.assert_form_rejected(url, {**data, field: value}, target)
+
+    def assert_direct_post(self, actor, url, data, status):
+        response = self.client.post(url, data)
+        if actor == self.student:
+            self.assertRedirects(response, "/admin/login/?next=" + url)
+        else:
+            self.assertEqual(response.status_code, status)
+        return response
 
     def test_protected_accounts_and_password_urls(self):
-        reset = {"password1": self.password, "password2": self.password, "usable_password": "true"}
+        new = get_random_string(32)
+        reset = {"password1": new, "password2": new, "usable_password": "true"}
         for actor in (self.student, self.viewer, self.manager):
             self.client.force_login(actor)
             for target in (self.viewer, self.manager, self.root):
-                url = f"{self.users}{target.pk}/"
-                self.assertNotEqual(self.client.get(url + "change/").status_code, 200)
-                self.assert_rejected(url + "change/", {"username": "renamed"}, (302, 403))
-                self.assert_rejected(url + "password/", reset, (302, 403, 404))
+                url = f"{self.users}{target.pk}/change/"
+                redirect = "/admin/login/?next=" + url if actor == self.student else self.index
+                permissions = set(target.user_permissions.all())
+                self.assertRedirects(self.client.get(url), redirect)
+                self.assertRedirects(self.client.post(url, {"username": "renamed"}), redirect)
+                saved = User.objects.get(pk=target.pk)
+                self.assertEqual(saved.username, target.username)
+                self.assertTrue(saved.is_active and saved.is_staff)
+                self.assertEqual(saved.role, User.ADMIN)
+                self.assertEqual(saved.is_superuser, target.is_superuser)
+                self.assertEqual(set(saved.user_permissions.all()), permissions)
+
+            targets = [self.viewer, self.manager, self.root]
             if actor != self.manager:
-                self.assert_rejected(f"{self.users}{self.student.pk}/password/", reset, (302, 403))
+                targets.append(self.student)
+            for target in targets:
+                url = f"{self.users}{target.pk}/password/"
+                self.assert_direct_post(actor, url, reset, 403 if actor == self.viewer else 404)
+                self.assertTrue(User.objects.get(pk=target.pk).password == target.password)
 
     def test_no_group_or_delete_access(self):
         self.manager.user_permissions.add(Permission.objects.get(codename="change_group"))
         for actor in (self.student, self.viewer, self.manager, self.root):
             self.client.force_login(actor)
-            self.assert_rejected(
-                f"/admin/auth/group/{self.group.pk}/change/", {"name": "other"}, (302, 404),
-            )
-            self.assert_rejected(f"{self.users}{self.student.pk}/delete/", {"post": "yes"}, (302, 403))
-            self.assert_rejected(self.users, {
+            url = f"/admin/auth/group/{self.group.pk}/change/"
+            self.assert_direct_post(actor, url, {"name": "other"}, 404)
+            self.group.refresh_from_db()
+            self.assertEqual(self.group.name, "Nhóm thử")
+            self.assertEqual(set(self.group.permissions.all()), {self.change})
+
+            url = f"{self.users}{self.student.pk}/delete/"
+            self.assert_direct_post(actor, url, {"post": "yes"}, 403)
+            self.assertTrue(User.objects.filter(pk=self.student.pk).exists())
+            response = self.assert_direct_post(actor, self.users, {
                 "action": "delete_selected", "_selected_action": self.student.pk, "post": "yes",
-            }, (200, 302, 403))
+            }, 200)
+            if actor != self.student:
+                self.assertFalse(response.context["action_form"])
+            self.assertTrue(User.objects.filter(pk=self.student.pk).exists())
 
     def test_superuser_delegates_only_user_permissions(self):
         self.client.force_login(self.root)
@@ -299,25 +362,30 @@ class AccountAdminTests(TestCase):
         url = f"{self.users}{account.pk}/change/"
         data = {"username": account.username, "is_active": "on", "is_staff": "on"}
         forbidden = Permission.objects.get(codename="change_group")
-        response = self.assert_rejected(url, {**data, "user_permissions": [forbidden.pk]}, (200,))
-        self.assertIn("user_permissions", response.context["adminform"].form.errors)
-        self.assert_rejected(url, {**data, "is_superuser": "on"})
-        self.assert_rejected(url, {**data, "groups": [self.group.pk]})
+        self.assert_form_rejected(
+            url, {**data, "user_permissions": [forbidden.pk]}, account, "user_permissions",
+        )
+        self.assert_form_rejected(url, {**data, "is_superuser": "on"}, account)
+        self.assert_form_rejected(url, {**data, "groups": [self.group.pk]}, account)
         self.assertEqual(self.client.post(url, {**data, "user_permissions": [self.view.pk]}).status_code, 302)
         account.refresh_from_db()
         self.assertTrue(account.is_staff)
         self.assertFalse(account.is_superuser)
         self.assertEqual(account.get_all_permissions(), {"learning.view_user"})
 
-    def test_personal_password_and_authorized_reset(self):
-        self.client.force_login(self.manager)
+    def change_own_password(self, user):
         new = get_random_string(32)
         response = self.client.post("/admin/password_change/", {
             "old_password": self.password, "new_password1": new, "new_password2": new,
         })
         self.assertRedirects(response, "/admin/password_change/done/")
-        self.manager.refresh_from_db()
-        self.assertTrue(self.manager.check_password(new))
+        user.refresh_from_db()
+        self.assertTrue(user.check_password(new))
+
+    def test_personal_password_and_authorized_reset(self):
+        self.client.force_login(self.manager)
+        self.change_own_password(self.manager)
+        new = get_random_string(32)
         url = f"{self.users}{self.student.pk}/password/"
         response = self.client.post(url, {
             "password1": new, "password2": new, "usable_password": "true",
