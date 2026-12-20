@@ -147,12 +147,15 @@ class AccountAdminTests(TestCase):
         self.assertRedirects(self.login(self.manager, self.password), self.index)
         self.assertEqual(int(self.client.session["_auth_user_id"]), self.manager.pk)
 
-    def test_guest_redirected_to_login(self):
-        for url in (self.index, self.users, self.users + "add/"):
+    def assert_login_required(self):
+        for url in (self.index, self.users, self.users + "add/", "/admin/password_change/"):
             self.assertRedirects(self.client.get(url), "/admin/login/?next=" + url)
         url = self.users + "add/"
         self.assertRedirects(self.client.post(url, self.add_data()), "/admin/login/?next=" + url)
         self.assertFalse(User.objects.filter(username="teacher").exists())
+
+    def test_guest_redirected_to_login(self):
+        self.assert_login_required()
 
     def test_admin_without_model_permissions(self):
         admin = User.objects.create_user(
@@ -213,7 +216,7 @@ class AccountAdminTests(TestCase):
                 self.assertEqual(set(response.context["cl"].result_list), expected)
                 self.assertFalse(self.lecturer.password.encode() in response.content)
 
-    def test_lock_revokes_admin_access(self):
+    def test_lock_blocks_admin_while_inactive(self):
         self.assertRedirects(self.login(self.manager, self.password), self.index)
         session_key = self.client.session.session_key
         operator = Client()
@@ -237,11 +240,7 @@ class AccountAdminTests(TestCase):
         self.assertRedirects(self.login(self.manager, self.password, Client()), self.index)
 
     def assert_site_denied(self, user):
-        for url in (self.index, self.users, self.users + "add/", "/admin/password_change/"):
-            self.assertRedirects(self.client.get(url), "/admin/login/?next=" + url)
-        url = self.users + "add/"
-        self.assertRedirects(self.client.post(url, self.add_data()), "/admin/login/?next=" + url)
-        self.assertFalse(User.objects.filter(username="teacher").exists())
+        self.assert_login_required()
         self.client.logout()
         self.assert_login_denied(user, self.password)
 
@@ -262,7 +261,9 @@ class AccountAdminTests(TestCase):
 
     def test_view_add_and_change_are_distinct(self):
         url = f"{self.users}{self.student.pk}/change/"
-        edit = {"username": "student", "role": User.STUDENT, "first_name": "Hà"}
+        edit = {
+            "username": "student", "role": User.STUDENT, "first_name": "Hà", "is_active": "on",
+        }
         self.client.force_login(self.viewer)
         self.assertEqual(self.client.get(url).status_code, 200)
         self.assert_form_rejected(self.users + "add/", self.add_data())
@@ -276,12 +277,14 @@ class AccountAdminTests(TestCase):
         self.assertEqual(self.client.post(url, edit).status_code, 302)
         self.student.refresh_from_db()
         self.assertEqual(self.student.first_name, "Hà")
+        self.assertTrue(self.student.is_active)
 
     def test_manager_cannot_submit_privileged_fields(self):
         self.client.force_login(self.manager)
         restricted = {
             "is_staff": "on", "is_superuser": "on",
             "groups": [self.group.pk], "user_permissions": [self.change.pk],
+            "password": get_random_string(32),
         }
         edit = {"username": "student", "role": User.STUDENT, "first_name": "Hà"}
         for url, data, target in (
@@ -292,7 +295,8 @@ class AccountAdminTests(TestCase):
             form = page.context["adminform"].form
             self.assertFalse(set(restricted).intersection(form.fields))
             self.assertNotIn(User.ADMIN, dict(form.fields["role"].choices))
-            self.assertFalse(self.student.password.encode() in page.content)
+            if target is not None:
+                self.assertFalse(target.password.encode() in page.content)
             self.assert_form_rejected(url, {**data, "role": User.ADMIN}, target, "role")
             for field, value in restricted.items():
                 with self.subTest(url=url, field=field):
@@ -355,9 +359,9 @@ class AccountAdminTests(TestCase):
     def test_superuser_delegates_only_user_permissions(self):
         self.client.force_login(self.root)
         self.assertEqual(self.client.post(self.users + "add/", {
-            **self.add_data(), "role": User.ADMIN,
+            **self.add_data(), "username": "delegated_admin", "role": User.ADMIN,
         }).status_code, 302)
-        account = User.objects.get(username="teacher")
+        account = User.objects.get(username="delegated_admin")
         self.assertFalse(account.is_staff or account.is_superuser)
         url = f"{self.users}{account.pk}/change/"
         data = {"username": account.username, "is_active": "on", "is_staff": "on"}

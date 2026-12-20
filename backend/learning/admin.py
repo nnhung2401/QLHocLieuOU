@@ -82,7 +82,7 @@ class AccountAdmin(UserAdmin):
                 if name in request.POST and name not in form.base_fields:
                     raise PermissionDenied
         if "role" in form.base_fields and (obj or not request.user.is_superuser):
-            form.base_fields["role"].choices = [(r, User.ROLES[r]) for r in self.managed_roles]
+            form.base_fields["role"].choices = [(role, User.ROLES[role]) for role in self.managed_roles]
         return form
 
     def formfield_for_manytomany(self, db_field, request, **kwargs):
