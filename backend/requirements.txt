@@ -1,2 +1,5 @@
 Django==6.1.4
 PyMySQL==1.2.4
+djangorestframework==3.18.3
+cloudinary==1.47.0
+Pillow==13.0.0

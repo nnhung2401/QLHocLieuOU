@@ -1,3 +1,4 @@
+from cloudinary.models import CloudinaryField
 from django.contrib.auth.models import AbstractUser, UserManager
 from django.core.exceptions import ValidationError
 from django.db import models
@@ -20,6 +21,7 @@ class User(AbstractUser):
     }
 
     role = models.CharField("Vai trò", max_length=8, choices=ROLES, default=STUDENT)
+    avatar = CloudinaryField(null=True, blank=True)
     objects = LearningUserManager()
 
     def save(self, **kwargs):

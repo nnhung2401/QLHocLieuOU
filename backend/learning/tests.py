@@ -1,14 +1,21 @@
-from io import StringIO
+from io import BytesIO, StringIO
+from unittest.mock import patch
+
+import cloudinary
+from cloudinary.exceptions import Error
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
 from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.db import IntegrityError, transaction
 from django.test import Client, TestCase
 from django.utils.crypto import get_random_string
+from PIL import Image
 
 from .models import User
+from .serializers import UserSerializer
 
 
 class UserTests(TestCase):
@@ -397,3 +404,191 @@ class AccountAdminTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.student.refresh_from_db()
         self.assertTrue(self.student.check_password(new))
+
+
+class RegistrationTests(TestCase):
+    def setUp(self):
+        self.password = " " + get_random_string(32) + " "
+        self.data = {"username": "student", "password": self.password}
+        self.upload = self.enterContext(patch("cloudinary.uploader.upload_resource"))
+
+    def test_create_student_without_avatar(self):
+        response = self.client.post("/users/", self.data)
+        self.assertEqual(response.status_code, 201)
+        user = User.objects.get()
+        self.assertEqual(response.json(), {
+            "id": user.pk, "username": "student", "first_name": "", "last_name": "", "avatar": None,
+        })
+        self.assertTrue(user.check_password(self.password))
+        self.assertFalse(user.check_password(self.password.strip()))
+        self.assertEqual(user.role, User.STUDENT)
+        self.assertTrue(user.is_active)
+        self.assertFalse(user.is_staff or user.is_superuser)
+        self.assertFalse(user.groups.exists() or user.user_permissions.exists())
+        self.assertIsNone(user.avatar)
+        self.assertIsNone(user.last_login)
+        self.assertNotIn("sessionid", response.cookies)
+        self.upload.assert_not_called()
+
+    def test_whitespace_password(self):
+        self.configure_upload()
+        self.upload.return_value = cloudinary.CloudinaryResource("sample")
+        for kind in ["json", "multipart", "multipart_avatar"]:
+            for i, password in enumerate([" " * 12, " \t\r\n" * 3]):
+                with self.subTest(kind=kind, case=i):
+                    data = {"username": f"sv_{kind}_{i}", "password": password}
+                    if kind == "multipart_avatar":
+                        data["avatar"] = self.image_file()
+                    options = {"content_type": "application/json"} if kind == "json" else {}
+                    response = self.client.post("/users/", data, **options)
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn("password", response.json())
+                    self.assertFalse(User.objects.exists())
+                    self.upload.assert_not_called()
+
+    def test_optional_fields_and_shared_email(self):
+        for username, content_type in [("sv1", {}), ("sv2", {"content_type": "application/json"})]:
+            with self.subTest(username=username):
+                data = dict(self.data, username=username, first_name="Hà", last_name="Nguyễn",
+                            email="student@example.org")
+                response = self.client.post("/users/", data, **content_type)
+                self.assertEqual(response.status_code, 201)
+                user = User.objects.get(username=username)
+                self.assertEqual(user.email, data["email"])
+                self.assertEqual(response.json(), {
+                    "id": user.pk, "username": username, "first_name": "Hà",
+                    "last_name": "Nguyễn", "avatar": None,
+                })
+        self.upload.assert_not_called()
+
+    def assert_rejected(self, data, status=400, **kwargs):
+        count = User.objects.count()
+        response = self.client.post("/users/", data, **kwargs)
+        self.assertEqual(response.status_code, status)
+        self.assertFalse(self.password in response.content.decode())
+        self.assertFalse(b"pbkdf2_" in response.content)
+        self.assertEqual(User.objects.count(), count)
+        self.upload.assert_not_called()
+
+    def test_invalid_registration(self):
+        for data in [
+            {"username": "abc"}, {"password": self.password}, dict(self.data, username=""),
+            dict(self.data, password=""), dict(self.data, username="a b"),
+            dict(self.data, password="12345"), dict(self.data, email="invalid"),
+            {"username": "studentexample", "password": "studentexample"},
+        ]:
+            with self.subTest():
+                self.assert_rejected(data)
+        self.assert_rejected(self.data, 415, content_type="text/plain")
+        self.assert_rejected([self.data], content_type="application/json")
+        self.assert_rejected(self.data, 406, HTTP_ACCEPT="text/html")
+
+    def test_unknown_and_protected_fields(self):
+        for field in ["id", "user_id", "role", "is_active", "is_staff", "is_superuser",
+                      "groups", "user_permissions", "extra"]:
+            with self.subTest(field=field):
+                value = User.STUDENT if field == "role" else "1"
+                self.assert_rejected({**self.data, field: value})
+        self.assert_rejected(dict(self.data, role=User.ADMIN), content_type="application/json")
+
+    def test_active_and_locked_username(self):
+        user = User.objects.create_user(username=self.data["username"])
+        self.assert_rejected(self.data)
+        user.is_active = False
+        user.save()
+        self.assert_rejected(self.data)
+
+    def test_registration_only(self):
+        for method in ["get", "head", "patch", "put", "delete"]:
+            with self.subTest(method=method):
+                self.assertEqual(getattr(self.client, method)("/users/").status_code, 405)
+        for url in ["/users/1/", "/users/current-user/", "/users/change-password/",
+                    "/api/users/", "/register/", "/o/token/", "/users.json"]:
+            with self.subTest(url=url):
+                self.assertEqual(self.client.post(url, self.data).status_code, 404)
+        self.assertEqual(self.client.options("/users/").status_code, 200)
+        self.assertEqual(self.client.get("/").json(), {"users": "http://testserver/users/"})
+        self.assertFalse(User.objects.exists())
+
+    def image_file(self, image_format="PNG", size=None):
+        buffer = BytesIO()
+        Image.new("RGB", (8, 8)).save(buffer, image_format)
+        content = buffer.getvalue()
+        if size:
+            content = content.ljust(size, b"\0")
+        return SimpleUploadedFile("avatar." + image_format.lower(), content, "image/" + image_format.lower())
+
+    def configure_upload(self):
+        self.enterContext(patch.multiple(cloudinary.config(), cloud_name="demo",
+                                         api_key=get_random_string(16), api_secret=get_random_string(32)))
+
+    def test_avatar_and_https_after_reload(self):
+        def upload(file, **options):
+            self.assertEqual(file.tell(), 0)
+            self.assertEqual(len(file.read()), file.size)
+            return cloudinary.CloudinaryResource(
+                "sample", version="1", format=file.name.split(".")[-1], type="upload", resource_type="image",
+            )
+
+        self.configure_upload()
+        self.upload.side_effect = upload
+        for fmt, size in [("JPEG", None), ("PNG", None), ("PNG", 2097152)]:
+            with self.subTest(fmt=fmt, size=size):
+                self.upload.reset_mock()
+                data = dict(self.data, username=f"sv{fmt}{size}", avatar=self.image_file(fmt, size))
+                response = self.client.post("/users/", data)
+                self.assertEqual(response.status_code, 201)
+                self.upload.assert_called_once()
+                user = User.objects.get(username=data["username"])
+                self.assertEqual(user.avatar.public_id, "sample")
+                self.assertEqual(response.json(), UserSerializer(user).data)
+                self.assertEqual(response.json()["avatar"],
+                                 f"https://res.cloudinary.com/demo/image/upload/v1/sample.{fmt.lower()}")
+
+    def test_invalid_avatar(self):
+        for avatar in [
+            self.image_file("PNG", 2097153), SimpleUploadedFile("empty.jpg", b""),
+            SimpleUploadedFile("fake.png", b"not an image", "image/png"),
+            SimpleUploadedFile("bad.jpg", self.image_file("JPEG").read()[:-20], "image/jpeg"),
+            SimpleUploadedFile("fake.jpg", self.image_file("GIF").read(), "image/jpeg"),
+            SimpleUploadedFile("a.heic", b"\0\0\0\x18ftypheic"),
+            SimpleUploadedFile("a.heif", b"\0\0\0\x18ftypheif"),
+            [self.image_file(), self.image_file()], "https://example.org/file.jpg", "",
+        ]:
+            with self.subTest():
+                self.assert_rejected(dict(self.data, avatar=avatar))
+        self.assert_rejected(dict(self.data, avatar="data:image/png;base64,AAAA"),
+                             content_type="application/json")
+
+    def test_validate_before_upload(self):
+        self.configure_upload()
+        for extra in [{"role": "ADMIN"}, {"password": "123"}, {"email": "bad"}]:
+            with self.subTest():
+                self.assert_rejected({**self.data, "avatar": self.image_file(), **extra})
+        User.objects.create_user(username=self.data["username"])
+        self.assert_rejected(dict(self.data, avatar=self.image_file()))
+
+    def test_missing_config_and_upload_failure(self):
+        with patch.object(cloudinary.config(), "api_key", None):
+            self.assert_rejected(dict(self.data, avatar=self.image_file()), 503)
+        self.configure_upload()
+        self.upload.side_effect = Error("private error")
+        response = self.client.post("/users/", dict(self.data, avatar=self.image_file()))
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn(b"private error", response.content)
+        self.upload.assert_called_once()
+        self.assertFalse(User.objects.exists())
+
+    def test_database_errors_after_upload(self):
+        self.configure_upload()
+        self.upload.return_value = cloudinary.CloudinaryResource("sample")
+        for key, status in [("username", 400), ("another", 500)]:
+            with self.subTest(key=key):
+                self.upload.reset_mock()
+                error = IntegrityError(1062, f"Duplicate entry for key 'learning_user.{key}'")
+                with patch.object(User, "save", side_effect=error):
+                    response = self.client.post("/users/", dict(self.data, avatar=self.image_file()))
+                self.assertEqual(response.status_code, status)
+                self.assertNotIn(b"Duplicate entry", response.content)
+                self.upload.assert_called_once()
+                self.assertFalse(User.objects.exists())
