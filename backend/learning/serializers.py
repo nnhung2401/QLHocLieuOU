@@ -13,12 +13,86 @@ from .models import User
 
 class AvatarUploadError(APIException):
     status_code = 503
-    default_detail = "Chưa thể tải ảnh đại diện. Vui lòng thử lại hoặc đăng ký không có ảnh."
+    default_detail = "Chưa thể tải ảnh đại diện. Vui lòng thử lại."
 
 
-class UserSerializer(serializers.ModelSerializer):
+def upload_avatar(avatar):
+    config = cloudinary.config()
+    if not (config.cloud_name and config.api_key and config.api_secret):
+        raise AvatarUploadError()
+    try:
+        image = uploader.upload_resource(
+            avatar, use_filename=False, use_filename_as_display_name=False, timeout=15,
+        )
+    except (Error, OSError, ValueError, KeyError):
+        raise AvatarUploadError() from None
+    # CloudinaryField sẽ lưu NULL nếu tài nguyên thiếu thông tin.
+    if not image or not image.public_id or not image.type or not image.resource_type:
+        raise AvatarUploadError()
+    return image
+
+
+class ProfileSerializer(serializers.ModelSerializer):
     avatar = serializers.FileField(required=False, write_only=True)
 
+    class Meta:
+        model = User
+        fields = ["id", "username", "role", "first_name", "last_name", "email", "avatar"]
+        read_only_fields = ["id", "username", "role", "email"]
+
+    def validate(self, attrs):
+        data = self.initial_data
+        # PATCH có thể bỏ qua chuỗi rỗng từ multipart và các trường chỉ đọc.
+        if not attrs or set(data) != set(attrs):
+            raise serializers.ValidationError("Chỉ được sửa họ, tên và ảnh đại diện.")
+        for field in data:
+            if hasattr(data, "getlist") and len(data.getlist(field)) != 1:
+                raise serializers.ValidationError({field: "Không gửi trùng trường."})
+            if field != "avatar" and (not isinstance(data[field], str) or not data[field].strip()):
+                raise serializers.ValidationError({field: "Họ và tên không được để trống."})
+        return attrs
+
+    def validate_avatar(self, avatar):
+        if avatar.size > 2 * 1024 * 1024:
+            raise serializers.ValidationError("Ảnh đại diện không được vượt quá 2 MiB.")
+        try:
+            with Image.open(avatar, formats=["JPEG", "PNG"]) as image:
+                image.verify()
+            avatar.seek(0)
+            with Image.open(avatar, formats=["JPEG", "PNG"]) as image:
+                image.load()
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+            raise serializers.ValidationError("Hãy chọn ảnh JPEG/PNG hợp lệ hoặc bỏ qua ảnh.")
+        avatar.seek(0)
+        return avatar
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data["avatar"] = instance.avatar.build_url(secure=True) if instance.avatar else None
+        return data
+
+
+class PasswordSerializer(serializers.Serializer):
+    old_password = serializers.CharField(trim_whitespace=False, write_only=True)
+    new_password = serializers.CharField(trim_whitespace=False, write_only=True)
+
+    def validate(self, attrs):
+        if set(self.initial_data) != set(self.fields) or not all(
+                isinstance(value, str) for value in self.initial_data.values()):
+            raise serializers.ValidationError("Chỉ gửi mật khẩu cũ và mật khẩu mới.")
+        old, new = attrs["old_password"], attrs["new_password"]
+        if not self.instance.check_password(old):
+            raise serializers.ValidationError({"old_password": "Mật khẩu cũ không đúng."})
+        if not new.strip() or new == old:
+            raise serializers.ValidationError({"new_password": "Mật khẩu mới phải khác mật khẩu cũ và không để trống."})
+        try:
+            validate_password(new, self.instance)
+        except ValidationError as exc:
+            raise serializers.ValidationError({"new_password": exc.messages})
+        return attrs
+
+
+class UserSerializer(ProfileSerializer):
     class Meta:
         model = User
         fields = ["id", "username", "password", "first_name", "last_name", "email", "avatar"]
@@ -37,20 +111,6 @@ class UserSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({"avatar": "Chỉ gửi một tệp ảnh hoặc bỏ qua."})
         return super().to_internal_value(data)
 
-    def validate_avatar(self, avatar):
-        if avatar.size > 2 * 1024 * 1024:
-            raise serializers.ValidationError("Ảnh đại diện không được vượt quá 2 MiB.")
-        try:
-            with Image.open(avatar, formats=["JPEG", "PNG"]) as image:
-                image.verify()
-            avatar.seek(0)
-            with Image.open(avatar, formats=["JPEG", "PNG"]) as image:
-                image.load()
-        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
-            raise serializers.ValidationError("Hãy chọn ảnh JPEG/PNG hợp lệ hoặc bỏ qua ảnh.")
-        avatar.seek(0)
-        return avatar
-
     def validate(self, attrs):
         if not attrs["password"].strip():
             raise serializers.ValidationError({"password": "Mật khẩu không được chỉ chứa khoảng trắng."})
@@ -66,16 +126,7 @@ class UserSerializer(serializers.ModelSerializer):
         user = User(**validated_data)
         user.set_password(password)
         if avatar:
-            config = cloudinary.config()
-            if not (config.cloud_name and config.api_key and config.api_secret):
-                raise AvatarUploadError()
-            try:
-                # Gán tài nguyên đã tải để CloudinaryField không tải tệp lần thứ hai.
-                user.avatar = uploader.upload_resource(
-                    avatar, use_filename=False, use_filename_as_display_name=False, timeout=15,
-                )
-            except (Error, OSError, ValueError, KeyError):
-                raise AvatarUploadError() from None
+            user.avatar = upload_avatar(avatar)
 
         try:
             with transaction.atomic():
@@ -87,8 +138,3 @@ class UserSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({"username": "Tên đăng nhập đã tồn tại."})
             raise APIException("Chưa thể lưu tài khoản. Vui lòng thử lại.") from None
         return user
-
-    def to_representation(self, instance):
-        data = super().to_representation(instance)
-        data["avatar"] = instance.avatar.build_url(secure=True) if instance.avatar else None
-        return data

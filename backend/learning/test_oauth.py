@@ -2,6 +2,7 @@ import uuid, secrets, base64, hashlib, sys, json, datetime, threading
 from urllib.parse import urlencode, urlsplit, parse_qs
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
+
 from django.test import Client, TestCase, TransactionTestCase, override_settings
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -9,47 +10,19 @@ from django.contrib.auth.models import Permission
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from django.db import connection, connections, transaction, IntegrityError
-from learning.models import User
 from oauth2_provider.models import Application, Grant, AccessToken, RefreshToken
-from .models import LoginLink
+import cloudinary
+from cloudinary.exceptions import Error
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
+from rest_framework.exceptions import APIException
+
+from .models import LoginLink, User
 from .oauth import checksum, lock_user, prune, end_session, revoke_all, permitted, revoke_roots
+from .tests import image_file, configure_upload
 
-from django.urls import include, path
-from oauth2_provider.contrib.rest_framework import OAuth2Authentication
-from rest_framework.response import Response
-from rest_framework.views import APIView
-
-from .permissions import Owner
-
-
-class ContractView(APIView):
-    authentication_classes = [OAuth2Authentication]
-    permission_classes = [Owner]
-    required_alternate_scopes = {'GET': [['profile.read']], 'PATCH': [['profile.edit']],
-                                 'POST': [['password.change']]}
-
-    def get(self, request):
-        return Response({'id': request.user.pk, 'role': request.user.role})
-
-    def patch(self, request):
-        User.objects.filter(pk=request.user.pk).update(first_name='Updated')
-        return Response(status=204)
-
-    def post(self, request):
-        user = request.user
-        if not user.check_password(request.data.get('old')) or not request.data.get('new'):
-            return Response(status=400)
-        user.set_password(request.data['new'])
-        user.save(update_fields=['password'])
-        revoke_all(user)
-        return Response(status=204)
-
-
-# Chỉ URLConf của test mở tài nguyên để kiểm quyền trước khi vào handler.
-urlpatterns = [
-    path("contract/", transaction.atomic(ContractView.as_view())),
-    path("", include("qlhoclieuso.urls")),
-]
+PROFILE = "/users/current-user/"
+PASSWORD = "/users/change-password/"
 
 CLIENTS = {
     "web": ("review-web", "https://web.example.test/cb"),
@@ -111,11 +84,15 @@ def measure(name, func):
     log('queries', name, len(queries))
     return result
 
-def contract(t, method='get', owner='', data=None):
-    url = '/contract/'+('?id='+str(owner) if owner else '')
-    kwargs = {'secure':True, 'HTTP_AUTHORIZATION':'Bearer '+t['access_token']}
-    if data:
-        kwargs.update(data=json.dumps(data), content_type='application/json')
+def account(t, method="get", owner=None, data=None, multipart=False):
+    url = PASSWORD if method == "post" else PROFILE
+    if owner:
+        url += "?id=" + str(owner)
+    kwargs = {"secure": True, "HTTP_AUTHORIZATION": "Bearer " + t["access_token"]}
+    if multipart:
+        kwargs.update(data=encode_multipart(BOUNDARY, data), content_type=MULTIPART_CONTENT)
+    elif data is not None:
+        kwargs.update(data=json.dumps(data), content_type="application/json")
     r = getattr(newclient(), method)(url, **kwargs)
     if r.exc_info:
         raise r.exc_info[1]
@@ -151,13 +128,13 @@ class Scenario:
             ) for label, (key, uri) in settings.OAUTH_CLIENTS.items()
         ]
 
-    def login(self, u, app=None, remember=False):
+    def login(self, u, app=None, remember=False, password=pw):
         c = newclient()
         path = '/accounts/login/'
         client_id = (app or self.web).client_id
         page = c.get(path, {"client_id": client_id}, secure=True)
         self.assertEqual(page.status_code, 200)
-        r = form_post(c, path, dict(username=u.username, password=pw, client_id=client_id,
+        r = form_post(c, path, dict(username=u.username, password=password, client_id=client_id,
                                     remember="on" if remember else ""))
         self.assertEqual(r.status_code, 204)
         return c
@@ -216,11 +193,14 @@ class Scenario:
     def get(self, t=None, c=None, expect=None):
         c = c or newclient()
         h = {'HTTP_AUTHORIZATION':'Bearer '+t['access_token']} if t else {}
-        r = c.get('/contract/', secure=True, **h)
+        r = c.get(PROFILE, secure=True, **h)
         if r.exc_info:
             raise r.exc_info[1]
         if expect is not None:
-            self.assertEqual(r.json(), {'id':expect.pk, 'role':expect.role})
+            self.assertEqual(r.json(), {
+                "id": expect.pk, "username": expect.username, "role": expect.role, "email": expect.email,
+                "first_name": expect.first_name, "last_name": expect.last_name, "avatar": None,
+            })
         return r.status_code
 
     def together(self, *jobs):
@@ -250,7 +230,7 @@ class Scenario:
         return c
 
 
-@override_settings(ROOT_URLCONF=__name__, OAUTH_CLIENTS=CLIENTS)
+@override_settings(OAUTH_CLIENTS=CLIENTS)
 class OAuthTests(Scenario, TestCase):
     def test_tabs(self):
         u = person()
@@ -483,27 +463,110 @@ class OAuthTests(Scenario, TestCase):
                 self.assertEqual(refresh(app, pair["refresh_token"])[0], 200)
             self.assertTrue(RefreshToken.objects.filter(pk=old.pk, revoked=old.revoked).exists())
 
+    def test_account_routes(self):
+        u = person()
+        token = self.issue(self.login(u), self.web, scope3)
+        headers = {"secure": True, "HTTP_AUTHORIZATION": "Bearer " + token["access_token"]}
+        c = newclient()
+        options = c.options(PROFILE, **headers)
+        rejected = c.post(PROFILE, {}, content_type="application/json", **headers)
+        self.assertEqual(options.status_code, 200)
+        self.assertEqual(rejected.status_code, 405)
+        self.assertNotIn("POST", options.json().get("actions", {}))
+        for response in [options, rejected]:
+            self.assertEqual(set(response["Allow"].replace(" ", "").split(",")), {"GET", "PATCH", "OPTIONS"})
+
+        for url in ["/users/", PASSWORD]:
+            response = c.options(url, **headers)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(set(response["Allow"].replace(" ", "").split(",")), {"POST", "OPTIONS"})
+
+        for url, methods in [(PROFILE, ["put", "delete"]), (PASSWORD, ["get", "patch", "delete"])]:
+            for method in methods:
+                self.assertEqual(getattr(c, method)(url, **headers).status_code, 405)
+        for method, url in [("patch", PROFILE), ("post", PASSWORD)]:
+            send = getattr(c, method)
+            self.assertEqual(send(url, "x", content_type="text/plain", **headers).status_code, 415)
+            self.assertEqual(send(url, {}, content_type="application/json", secure=True).status_code, 401)
+        self.assertEqual(c.post(PASSWORD, {"old_password": pw}, **headers).status_code, 415)
+        self.assertEqual(self.get({"access_token": rand()}), 401)
+        self.assertEqual(c.get(PROFILE, {"access_token": token["access_token"]}, secure=True).status_code, 401)
+        admin = self.manager()
+        self.assertEqual(admin.patch(PROFILE, "{}", content_type="application/json", secure=True).status_code, 401)
+        self.assertEqual(self.get(token, c=admin, expect=u), 200)
+
+    def test_partial_profile(self):
+        a, b = person(), person(User.LECTURER)
+        for user, other in [(a, b), (b, a)]:
+            user.email = user.username + "@example.org"
+            user.save(update_fields=["email"])
+            browser = self.login(user)
+            reader = self.issue(browser, self.web)
+            writer = self.issue(browser, self.web, edit)
+            self.assertEqual(self.get(reader, expect=user), 200)
+            for field, name in [("first_name", "Hà"), ("last_name", "Nguyễn")]:
+                r = account(writer, "patch", data={field: name})
+                self.assertEqual((r.status_code, r.content), (204, b""))
+                setattr(user, field, name)
+                self.assertEqual(self.get(reader, expect=user), 200)
+            for key in ["id", "user_id", "username", "email", "password", "role", "is_active", "is_staff",
+                        "is_superuser", "groups", "user_permissions", "level_description", "other"]:
+                r = account(writer, "patch", data={"first_name": "Sai", key: other.pk})
+                self.assertEqual(r.status_code, 400)
+            for data in [{}, [], {"last_name": "  "}, {"first_name": None}, {"last_name": 123},
+                         {"avatar": None}, {"avatar": "https://example.org/a.jpg"}, {"first_name": "a" * 151}]:
+                self.assertEqual(account(writer, "patch", data=data).status_code, 400)
+            self.assertEqual(self.get(reader, expect=user), 200)
+            before = other.first_name, other.last_name, other.email
+            other.refresh_from_db()
+            self.assertEqual((other.first_name, other.last_name, other.email), before)
+
+    def test_password_rules(self):
+        user = person()
+        token = self.issue(self.login(user), self.web, scope3)
+        valid = {"old_password": pw, "new_password": rand()}
+        for data in [{}, {"old_password": pw}, {**valid, "id": user.pk}, {**valid, "old_password": rand()},
+                     *[{**valid, "new_password": value} for value in (pw, "123", " " * 20, None, 123456789)]]:
+            r = account(token, "post", data=data)
+            self.assertEqual(r.status_code, 400)
+            self.assertNotIn(pw.encode(), r.content)
+        user.refresh_from_db()
+        self.assertTrue(user.check_password(pw))
+        self.assertEqual(self.get(token), 200)
+        new = " " + rand() + " "
+        r = account(token, "post", data={**valid, "new_password": new})
+        self.assertEqual((r.status_code, r.content), (204, b""))
+        user.refresh_from_db()
+        self.assertTrue(user.check_password(new))
+        self.assertFalse(user.check_password(new.strip()))
+        self.assertEqual(self.get(token), 401)
+        fresh = self.issue(self.login(user, password=new), self.web)
+        self.assertEqual(self.get(fresh, expect=user), 200)
+
     def test_owner(self):
         u, v = person(), person(User.LECTURER)
         self.assertEqual(self.get(), 401)
         for user in [u, v]:
             c = self.login(user)
+            password_token = None
             for scope in [read, edit, change]:
                 t = self.issue(c, self.web, scope)
-                self.assertEqual(contract(t, 'get').status_code, (200 if scope == read else 403))
-                r = contract(t, 'patch')
+                self.assertEqual(account(t, 'get').status_code, (200 if scope == read else 403))
+                r = account(t, 'patch', data={'first_name': 'Updated'})
                 self.assertEqual(r.status_code, (204 if scope == edit else 403))
                 if scope == edit:
                     self.assertFalse(r.content)
-                if scope != change:
-                    status = contract(t, 'post').status_code
+                if scope == change:
+                    password_token = t
+                else:
+                    status = account(t, 'post', data={}).status_code
                     self.assertEqual(status, 403)
                 if scope == read:
-                    status = contract(t, 'get', owner=(u if user == v else v).pk).status_code
+                    status = account(t, 'get', owner=(u if user == v else v).pk).status_code
                     self.assertEqual(status, 403)
-            status = contract(t, 'post', data={'old':pw, 'new':rand()}).status_code
+            status = account(password_token, 'post', data={'old_password': pw, 'new_password': rand()}).status_code
             self.assertEqual(status, 204)
-            self.assertEqual(self.get(t), 401)
+            self.assertEqual(self.get(password_token), 401)
         self.assertEqual(self.get(c=self.manager()), 401)
 
     def test_flags(self):
@@ -548,7 +611,7 @@ class OAuthTests(Scenario, TestCase):
     def test_all(self):
         admin = self.manager()
         other = self.issue(self.login(person()), self.web)
-        for mode in ['lock', 'role', 'password', 'password_contract']:
+        for mode in ['lock', 'role', 'password', 'password_api']:
             u = person()
             a = self.login(u)
             b = self.login(u)
@@ -575,7 +638,7 @@ class OAuthTests(Scenario, TestCase):
                 self.assertEqual(status, 302)
                 self.assertNotEqual(User.objects.get(pk=u.pk).password, u.password)
             else:
-                status = contract(t, 'post', data={'old':pw, 'new':rand()}).status_code
+                status = account(t, 'post', data={'old_password':pw, 'new_password':rand()}).status_code
                 self.assertEqual(status, 204)
             self.assertEqual(self.get(t), 401)
             self.assertEqual(self.get(tb), 401)
@@ -615,18 +678,18 @@ class OAuthTests(Scenario, TestCase):
         self.assertEqual(self.get(both, expect=u), 200)
         authorization = self.ask(a, self.web)
         self.assertTrue(authorization["code"])
-        status = contract(both, 'post', data={'old':rand(), 'new':rand()}).status_code
+        status = account(both, 'post', data={'old_password':rand(), 'new_password':rand()}).status_code
         self.assertEqual(status, 400)
         self.assertEqual(self.get(both), 200)
-        status = contract(both, 'patch', owner=superuser.pk).status_code
+        status = account(both, 'patch', owner=superuser.pk, data={'first_name': 'Updated'}).status_code
         self.assertEqual(status, 403)
-        status = contract(both, 'post', owner=superuser.pk, data={'old':pw, 'new':rand()}).status_code
+        status = account(both, 'post', owner=superuser.pk, data={'old_password':pw, 'new_password':rand()}).status_code
         self.assertEqual(status, 403)
         self.assertFalse(User.objects.get(pk=superuser.pk).first_name)
         status = exit_session(a)
         self.assertEqual(status, 204)
         self.assertEqual(self.get(both), 401)
-        status = contract(both, 'patch').status_code
+        status = account(both, 'patch').status_code
         self.assertEqual(status, 401)
 
     def test_independent_android(self):
@@ -921,15 +984,179 @@ class OAuthTests(Scenario, TestCase):
         approval = browser.get(result.url, secure=True)
         self.assertContains(approval, "authorizationForm")
 
-    @override_settings(ROOT_URLCONF="qlhoclieuso.urls")
     def test_routes_closed(self):
-        for route in ["/probe/", "/exit/", "/contract/", "/users/current-user/",
-                      "/users/change-password/", "/o/applications/", "/o/authorized_tokens/"]:
+        for route in ["/probe/", "/exit/", "/contract/", "/o/applications/", "/o/authorized_tokens/"]:
             self.assertEqual(newclient().get(route, secure=True).status_code, 404)
 
 
-@override_settings(ROOT_URLCONF=__name__, OAUTH_CLIENTS=CLIENTS)
+@override_settings(OAUTH_CLIENTS=CLIENTS)
 class OAuthTransactionTests(Scenario, TransactionTestCase):
+    def test_profile_avatar(self):
+        user = person()
+        token = self.issue(self.login(user), self.web, scope3)
+        configure_upload(self)
+        upload = self.enterContext(patch("cloudinary.uploader.upload_resource"))
+        for data in [{"first_name": ["A", "B"]}, {"first_name": " ", "avatar": image_file()},
+                     {"last_name": "A", "avatar": ""}, {"avatar": [image_file(), image_file()]},
+                     {"avatar": image_file("PNG", 2097153)}, {"avatar": SimpleUploadedFile("a.jpg", b"bad")},
+                     {"avatar": image_file("GIF")}, {"avatar": image_file(), "email": "a@example.org"}]:
+            with self.subTest(fields=list(data)):
+                self.assertEqual(account(token, "patch", data=data, multipart=True).status_code, 400)
+        upload.assert_not_called()
+
+        uploading = threading.Event()
+        edited = threading.Event()
+
+        def edit_last_name():
+            self.assertTrue(uploading.wait(10))
+            r = account(token, "patch", data={"last_name": "Trần"})
+            edited.set()
+            return r.status_code
+
+        def upload_image(file, **options):
+            self.assertFalse(connection.in_atomic_block)
+            self.assertEqual(file.tell(), 0)
+            uploading.set()
+            self.assertTrue(edited.wait(10))
+            return cloudinary.CloudinaryResource("sample", version="1", format="png", type="upload",
+                                                 resource_type="image")
+
+        upload.side_effect = upload_image
+        data = {"first_name": "Hà", "avatar": image_file("PNG", 2097152)}
+        r, status = self.together(lambda: account(token, "patch", data=data, multipart=True), edit_last_name)
+        self.assertEqual(status, 204)
+        self.assertEqual((r.status_code, r.content), (204, b""))
+        upload.assert_called_once()
+        user.refresh_from_db()
+        self.assertEqual((user.first_name, user.last_name), ("Hà", "Trần"))
+        self.assertEqual(account(token, "patch", data={"first_name": "Anh"}).status_code, 204)
+        user.refresh_from_db()
+        self.assertEqual((user.first_name, user.last_name, user.avatar.public_id), ("Anh", "Trần", "sample"))
+        self.assertEqual(account(token).json()["avatar"], "https://res.cloudinary.com/demo/image/upload/v1/sample.png")
+        upload.side_effect = Error("private error")
+        data = {"first_name": "Sai", "avatar": image_file("JPEG")}
+        r = account(token, "patch", data=data, multipart=True)
+        self.assertEqual(r.status_code, 503)
+        self.assertNotIn(b"private error", r.content)
+        upload.side_effect = None
+        upload.return_value = cloudinary.CloudinaryResource("incomplete")
+        data["avatar"] = image_file()
+        self.assertEqual(account(token, "patch", data=data, multipart=True).status_code, 503)
+        upload.return_value = cloudinary.CloudinaryResource("replacement", version="2", format="jpg",
+                                                          type="upload", resource_type="image")
+        with patch.object(User, "save", side_effect=IntegrityError()):
+            data["avatar"] = image_file()
+            self.assertEqual(account(token, "patch", data=data, multipart=True).status_code, 500)
+        user.refresh_from_db()
+        self.assertEqual((user.first_name, user.avatar.public_id), ("Anh", "sample"))
+        self.assertEqual(upload.call_count, 4)
+        r = account(token, "patch", data={"avatar": image_file("JPEG")}, multipart=True)
+        self.assertEqual((r.status_code, r.content), (204, b""))
+        user.refresh_from_db()
+        self.assertEqual((user.first_name, user.avatar.public_id), ("Anh", "replacement"))
+        self.assertEqual(upload.call_count, 5)
+        self.assertEqual(account(token).json()["avatar"], "https://res.cloudinary.com/demo/image/upload/v2/replacement.jpg")
+
+    def test_permissions_during_upload(self):
+        configure_upload(self)
+        for event in ["logout", "expire", "scope", "role", "lock", "root", "client"]:
+            with self.subTest(event=event):
+                user = person()
+                browser = self.login(user)
+                token = self.issue(browser, self.web, scope3)
+
+                def upload(file, **options):
+                    self.assertFalse(connection.in_atomic_block)
+                    if event == "logout":
+                        self.assertEqual(exit_session(browser), 204)
+                    elif event == "expire":
+                        AccessToken.objects.filter(user=user).update(expires=timezone.now())
+                    elif event == "scope":
+                        AccessToken.objects.filter(user=user).update(scope=read)
+                    elif event == "role":
+                        User.objects.filter(pk=user.pk).update(role=User.LECTURER)
+                    elif event == "lock":
+                        User.objects.filter(pk=user.pk).update(is_active=False)
+                    elif event == "root":
+                        LoginLink.objects.filter(user=user).update(revoked=True)
+                    else:
+                        Application.objects.filter(pk=self.web.pk).update(skip_authorization=True)
+                    return cloudinary.CloudinaryResource("unused", type="upload", resource_type="image")
+
+                with patch("cloudinary.uploader.upload_resource", side_effect=upload) as send:
+                    data = {"first_name": "Sai", "avatar": image_file()}
+                    r = account(token, "patch", data=data, multipart=True)
+                    send.assert_called_once()
+                self.assertIn(r.status_code, (401, 403))
+                user.refresh_from_db()
+                self.assertEqual(user.first_name, "")
+                self.assertFalse(user.avatar)
+
+    def test_password_rollback(self):
+        user, other = person(), person(User.LECTURER)
+        independent = self.issue(self.login(other), self.web)
+        save = User.save
+        revoke = RefreshToken.revoke_family
+
+        def fail_after_save(instance, **kwargs):
+            save(instance, **kwargs)
+            self.assertTrue(connection.in_atomic_block)
+            raise APIException("Lỗi sau lưu.")
+
+        def fail_during_revoke(family):
+            revoke(family)
+            self.assertFalse(Grant.objects.filter(user=user).exists())
+            self.assertFalse(AccessToken.objects.filter(user=user).exists())
+            raise APIException("Lỗi khi thu hồi.")
+
+        for fault in [patch.object(User, "save", fail_after_save),
+                      patch.object(RefreshToken, "revoke_family", side_effect=fail_during_revoke)]:
+            browser = self.login(user)
+            token = self.issue(browser, self.web, scope3)
+            pending = self.ask(browser, self.web)
+            mobile = self.issue(self.login(user, self.android), self.android)
+            with fault:
+                result = account(token, "post", data={"old_password": pw, "new_password": rand()})
+            self.assertEqual(result.status_code, 500)
+            user.refresh_from_db()
+            self.assertTrue(user.check_password(pw))
+            for pair in [token, mobile, independent]:
+                self.assertEqual(self.get(pair), 200)
+            self.assertEqual(exchange(self.web, pending)[0], 200)
+            self.assertTrue(self.ask(browser, self.web, stop=True)["code"])
+            self.assertEqual(refresh(self.android, mobile["refresh_token"])[0], 200)
+            with transaction.atomic():
+                revoke_all(lock_user(user.pk))
+
+    def test_password_race(self):
+        user, other = person(), person(User.LECTURER)
+        a, b = self.login(user), self.login(user)
+        first = self.issue(a, self.web, scope3)
+        second = self.issue(b, self.web, scope3)
+        pending = self.ask(b, self.web)
+        mobile = self.issue(self.login(user, self.android), self.android, scope3)
+        independent = self.issue(self.login(other, self.android), self.android)
+        choices = [rand(), rand()]
+
+        def change_with(token, password):
+            data = {"old_password": pw, "new_password": password}
+            return account(token, "post", data=data).status_code
+
+        results = self.together(lambda: change_with(first, choices[0]), lambda: change_with(mobile, choices[1]))
+        self.assertEqual(results.count(204), 1)
+        self.assertIn(results[1 - results.index(204)], (401, 403))
+        user.refresh_from_db()
+        self.assertTrue(user.check_password(choices[results.index(204)]))
+        self.assertFalse(user.check_password(pw))
+        for browser in [a, b]:
+            self.assertFalse(self.ask(browser, self.web, stop=True)["code"])
+        for pair in [first, second, mobile]:
+            self.assertEqual(self.get(pair), 401)
+        self.assertEqual(exchange(self.web, pending)[0], 400)
+        self.assertEqual(refresh(self.android, mobile["refresh_token"])[0], 400)
+        self.assertEqual(self.get(independent), 200)
+        self.assertEqual(refresh(self.android, independent["refresh_token"])[0], 200)
+
     def test_reuse_race(self):
         u = person()
         for i in range(3):
@@ -1027,7 +1254,7 @@ class OAuthTransactionTests(Scenario, TransactionTestCase):
                         return exchange(app, req)
                     if action == 'refresh':
                         return refresh(app, t['refresh_token'])
-                    return contract(t, 'patch').status_code
+                    return account(t, 'patch', data={'first_name': 'Updated'}).status_code
                 def stop():
                     if action == 'refresh':
                         return change_admin(admin, u, is_active=False).status_code
