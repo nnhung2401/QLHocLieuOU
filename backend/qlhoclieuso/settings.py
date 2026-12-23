@@ -25,6 +25,7 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "rest_framework",
+    "oauth2_provider",
     "learning",
 ]
 
@@ -86,3 +87,30 @@ TIME_ZONE = "Asia/Ho_Chi_Minh"
 USE_I18N = True
 USE_TZ = True
 STATIC_URL = "static/"
+
+
+SESSION_COOKIE_SECURE = True
+CSRF_COOKIE_SECURE = True
+OAUTH_CLIENTS = {
+    "web": (os.getenv("OAUTH_WEB_CLIENT_ID"), os.getenv("OAUTH_WEB_REDIRECT_URI")),
+    "android": (os.getenv("OAUTH_ANDROID_CLIENT_ID"), os.getenv("OAUTH_ANDROID_REDIRECT_URI")),
+}
+
+OAUTH2_PROVIDER_APPLICATION_MODEL = "oauth2_provider.Application"
+OAUTH2_PROVIDER_GRANT_MODEL = "oauth2_provider.Grant"
+OAUTH2_PROVIDER_ACCESS_TOKEN_MODEL = "oauth2_provider.AccessToken"
+OAUTH2_PROVIDER = {
+    "PKCE_REQUIRED": True,
+    "COMPLIANT_BCP_RFC9700_PKCE_METHOD": True,
+    "ACCESS_TOKEN_EXPIRE_SECONDS": 1800,
+    "REFRESH_TOKEN_EXPIRE_SECONDS": 603000,  # Tính từ hạn access, tổng cộng 7 ngày.
+    "ROTATE_REFRESH_TOKEN": True,
+    "REFRESH_TOKEN_REUSE_PROTECTION": True,
+    "REFRESH_TOKEN_GRACE_PERIOD_SECONDS": 0,
+    "SCOPES": {
+        "profile.read": "Xem thông tin cá nhân",
+        "profile.edit": "Sửa thông tin cá nhân",
+        "password.change": "Đổi mật khẩu",
+    },
+    "DEFAULT_SCOPES": ["profile.read"],
+}

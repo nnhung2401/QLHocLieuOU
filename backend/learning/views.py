@@ -9,5 +9,9 @@ class UserViewSet(viewsets.ViewSet, generics.CreateAPIView):
     serializer_class = UserSerializer
     parser_classes = [parsers.MultiPartParser, parsers.JSONParser]
     renderer_classes = [renderers.JSONRenderer]
-    permission_classes = [permissions.AllowAny]
     http_method_names = ["post", "options"]
+
+    def get_permissions(self):
+        if self.action in ("create", "metadata"):
+            return [permissions.AllowAny()]
+        self.http_method_not_allowed(self.request)

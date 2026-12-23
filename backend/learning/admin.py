@@ -4,10 +4,16 @@ from django.contrib.admin.forms import AdminAuthenticationForm
 from django.contrib.auth.admin import UserAdmin
 from django.contrib.auth.forms import UserCreationForm
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import transaction
+from django.http import HttpResponseForbidden
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.html import format_html
 
-from .models import User
+from oauth2_provider.models import Application, AccessToken, Grant, RefreshToken
+
+from .models import LoginLink, User
+from .oauth import has_active_app_session, lock_user, revoke_all
 
 
 class AdminLoginForm(AdminAuthenticationForm):
@@ -24,6 +30,11 @@ class AdminLoginForm(AdminAuthenticationForm):
 class LearningAdminSite(admin.AdminSite):
     login_form = AdminLoginForm
     site_header = "Quản trị học liệu số"
+
+    def login(self, request, extra_context=None):
+        if has_active_app_session(request):
+            return HttpResponseForbidden()
+        return super().login(request, extra_context)
 
     def has_permission(self, request):
         return super().has_permission(request) and request.user.role == User.ADMIN
@@ -99,3 +110,47 @@ class AccountAdmin(UserAdmin):
     def password_link(self, obj):
         url = reverse("admin:auth_user_password_change", args=[obj.pk])
         return format_html('<a href="{}">Đổi mật khẩu</a>', url)
+
+    def save_model(self, request, obj, form, change):
+        if change and {'is_active', 'role', 'is_staff'} & set(form.changed_data):
+            revoke_all(lock_user(obj.pk))
+        super().save_model(request, obj, form, change)
+
+    @transaction.atomic
+    def user_change_password(self, request, id, *args, **kwargs):
+        target = self.get_queryset(request).select_for_update().filter(pk=id).first()
+        response = super().user_change_password(request, id, *args, **kwargs)
+        if target and target.role != User.ADMIN and response.status_code == 302 and request.method == 'POST':
+            revoke_all(target)
+        return response
+
+
+@admin.register(Application, site=admin_site)
+class ApplicationAdmin(admin.ModelAdmin):
+    actions = None
+    exclude = ("client_secret",)
+    protected = ("client_id", "redirect_uris", "client_type", "authorization_grant_type", "skip_authorization")
+
+    def allowed(self, request, obj=None):
+        return self.admin_site.has_permission(request) and request.user.is_superuser
+
+    has_module_permission = has_view_permission = has_add_permission = allowed
+    has_change_permission = has_delete_permission = allowed
+
+    def check_active(self, pk):
+        app = Application.objects.select_for_update().get(pk=pk)
+        now = timezone.now()
+        if (LoginLink.objects.filter(application=app, revoked=False, expires__gt=now).exists()
+                or Grant.objects.filter(application=app, expires__gt=now).exists()
+                or AccessToken.objects.filter(application=app, expires__gt=now).exists()
+                or RefreshToken.objects.filter(application=app, revoked=None).exists()):
+            raise PermissionDenied("Cần thu hồi quyền trước khi thay đổi ứng dụng.")
+
+    def save_model(self, request, obj, form, change):
+        if change and set(self.protected).intersection(form.changed_data):
+            self.check_active(obj.pk)
+        super().save_model(request, obj, form, change)
+
+    def delete_model(self, request, obj):
+        self.check_active(obj.pk)
+        super().delete_model(request, obj)

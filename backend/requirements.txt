@@ -3,3 +3,5 @@ PyMySQL==1.2.4
 djangorestframework==3.18.3
 cloudinary==1.47.0
 Pillow==13.0.0
+django-oauth-toolkit==3.4.2
+oauthlib==4.0.1

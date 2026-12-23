@@ -505,7 +505,8 @@ class RegistrationTests(TestCase):
         for url in ["/users/1/", "/users/current-user/", "/users/change-password/",
                     "/api/users/", "/register/", "/o/token/", "/users.json"]:
             with self.subTest(url=url):
-                self.assertEqual(self.client.post(url, self.data).status_code, 404)
+                expected = 400 if url == "/o/token/" else 404
+                self.assertEqual(self.client.post(url, self.data).status_code, expected)
         self.assertEqual(self.client.options("/users/").status_code, 200)
         self.assertEqual(self.client.get("/").json(), {"users": "http://testserver/users/"})
         self.assertFalse(User.objects.exists())
