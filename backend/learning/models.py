@@ -103,8 +103,9 @@ class Subject(models.Model):
         return self.name
 
     def clean(self):
-        if self.pk and not self.active and self.topic_set.filter(active=True).exists():
-            raise ValidationError("Môn còn chủ đề đang dùng.")
+        if self.pk and not self.active and (self.topic_set.filter(active=True).exists() or
+                                           self.onlineclass_set.filter(active=True).exists()):
+            raise ValidationError("Môn còn chủ đề hoặc lớp đang dùng.")
 
 
 class Level(models.Model):
@@ -189,6 +190,14 @@ class Material(models.Model):
         if self.active and self.owner_id and not User.objects.filter(
                 pk=self.owner_id, role__in=[User.LECTURER, User.ADMIN], is_active=True).exists():
             raise ValidationError("Chủ phải là giảng viên hoặc quản trị viên đang hoạt động.")
+        if self.pk and self.classmaterial_set.filter(active=True).exists():
+            if not self.active:
+                raise ValidationError("Hãy tháo học liệu khỏi lộ trình trước khi gỡ.")
+            previous = Material.objects.select_related("topic").get(pk=self.pk)
+            if (previous.access != self.access or previous.owner_id != self.owner_id
+                    or previous.external_url != self.external_url or not self.topic_id
+                    or previous.topic.subject_id != self.topic.subject_id):
+                raise ValidationError("Không đổi chủ, môn, nguồn hoặc phạm vi khi đang gắn lớp.")
         if self.pk and self.active and not Material.objects.filter(pk=self.pk, active=True).exists():
             raise ValidationError("Không mở lại học liệu đã gỡ.")
         if self.source == "OU":
@@ -239,3 +248,91 @@ class Material(models.Model):
         super().save(**kwargs)
         if replaced:
             transaction.on_commit(lambda: cleanup(replaced))
+
+
+class OnlineClass(models.Model):
+    subject = models.ForeignKey(Subject, on_delete=models.PROTECT, verbose_name="Môn học")
+    teacher = models.ForeignKey(User, on_delete=models.PROTECT, verbose_name="Giảng viên")
+    title = models.CharField("Tên lớp", max_length=250)
+    description = models.TextField("Mô tả", blank=True)
+    cover = models.FileField("Ảnh bìa", storage=PrivateStorage(), upload_to=private_name, blank=True)
+    fee = models.DecimalField("Học phí", max_digits=12, decimal_places=0, default=0)
+    active = models.BooleanField("Đang mở", default=True)
+
+    class Meta:
+        verbose_name = "Lớp học"
+        verbose_name_plural = "Lớp học"
+        constraints = [models.CheckConstraint(condition=Q(fee__gte=0), name="nonnegative_fee")]
+
+    def __str__(self):
+        return self.title
+
+    def clean(self):
+        if self.active and self.teacher_id and not User.objects.filter(
+                pk=self.teacher_id, role=User.LECTURER, is_active=True).exists():
+            raise ValidationError("Chọn giảng viên đang hoạt động.")
+        if self.subject_id and self.active:
+            subjects = Subject.objects.filter(pk=self.subject_id, active=True)
+            if transaction.get_connection().in_atomic_block:
+                subjects = subjects.select_for_update()
+            if not subjects.exists():
+                raise ValidationError({"subject": "Môn đã ngừng sử dụng."})
+        if self.fee is None or self.fee < 0:
+            raise ValidationError({"fee": "Học phí không được âm."})
+        if self.pk:
+            old = OnlineClass.objects.get(pk=self.pk)
+            enrolled = self.enrollment_set.exists()
+            if (old.subject_id != self.subject_id or old.teacher_id != self.teacher_id) and (
+                    enrolled or self.classmaterial_set.exists()):
+                raise ValidationError("Không đổi môn hoặc giảng viên khi đã có lộ trình hoặc ghi danh.")
+            if old.fee != self.fee and (enrolled or self.classmaterial_set.filter(material__access="CLASS").exists()):
+                raise ValidationError({"fee": "Đã khóa học phí do ghi danh hoặc tài liệu theo lớp."})
+        if self.cover and not self.cover._committed:
+            try:
+                validate_upload(self.cover.file, cover=True)
+            except ValidationError as error:
+                raise ValidationError({"cover": error.messages})
+
+    def save(self, **kwargs):
+        self.new_files = []
+        old = None
+        if self.cover and not self.cover._committed:
+            if self.pk:
+                old = OnlineClass.objects.get(pk=self.pk).cover
+            self.cover.save(self.cover.name, self.cover.file, save=False)
+            self.new_files.append((self.cover.field, self.cover.name))
+        super().save(**kwargs)
+        if old:
+            transaction.on_commit(lambda: cleanup([(old.field, old.name)]))
+
+
+class ClassMaterial(models.Model):
+    course = models.ForeignKey(OnlineClass, on_delete=models.PROTECT)
+    material = models.ForeignKey(Material, on_delete=models.PROTECT)
+    position = models.PositiveIntegerField()
+    required = models.BooleanField(default=True)
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        verbose_name = "Học liệu của lớp"
+        verbose_name_plural = "Học liệu của lớp"
+        constraints = [
+            models.UniqueConstraint(fields=["course", "material"], name="unique_class_material"),
+            models.UniqueConstraint(fields=["course", "position"], name="unique_class_position"),
+            models.CheckConstraint(condition=Q(position__gt=0), name="positive_position"),
+        ]
+
+
+class Enrollment(models.Model):
+    course = models.ForeignKey(OnlineClass, on_delete=models.PROTECT)
+    student = models.ForeignKey(User, on_delete=models.PROTECT)
+    registered_at = models.DateTimeField(auto_now_add=True)
+    status = models.CharField(max_length=7, choices={"ACTIVE": "Được học", "PENDING": "Chờ thanh toán"})
+
+    class Meta:
+        verbose_name = "Ghi danh"
+        verbose_name_plural = "Ghi danh"
+        constraints = [
+            models.UniqueConstraint(fields=["student", "course"], name="unique_enrollment"),
+            models.CheckConstraint(condition=Q(status__in=["ACTIVE", "PENDING"]), name="enrollment_status"),
+        ]

@@ -28,7 +28,8 @@ const Profile = ({ navigation, user, update, login, end, permission, clear, mess
         setError("");
         setSaved(false);
         if (!authorized(scope)) return login(scope);
-        if (scope.startsWith("material.")) navigation.navigate("Materials");
+        if (scope.startsWith("class.")) navigation.navigate("Classes");
+        else if (scope.startsWith("material.")) navigation.navigate("Materials");
         else if (scope === "password.change") navigation.navigate("ChangePassword");
         else {
             changeImage(null);
@@ -120,6 +121,8 @@ const Profile = ({ navigation, user, update, login, end, permission, clear, mess
             }}>Hủy</Button> : <>
                 <Button mode="outlined" textColor="#061454" disabled={busy || loading} style={styles.action}
                     onPress={() => open("material.read")}>Học liệu</Button>
+                <Button mode="outlined" textColor="#061454" disabled={busy || loading} style={styles.action}
+                    onPress={() => open("class.read")}>Lớp học</Button>
                 <Button textColor="#061454" disabled={busy || loading} style={styles.action}
                     onPress={() => open("password.change")}>Đổi mật khẩu</Button>
                 <Button textColor="#A01524" disabled={busy || loading} onPress={() => end(true)}>Đăng xuất</Button>

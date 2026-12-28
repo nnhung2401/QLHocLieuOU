@@ -26,6 +26,10 @@ export const authorize = async (permission, owner, label) => {
     if (!ready) throw new Error("Chưa có kết nối đăng nhập.");
     const previous = web ? localStorage.getItem(marker) : null;
     const scopes = ["profile.read"];
+    if (permission?.startsWith("class.")) {
+        scopes.push("material.read");
+        if (permission !== "class.read") scopes.push("class.read");
+    }
     if (permission === "material.write") scopes.push("material.read");
     if (permission) scopes.push(permission);
     const request = new AuthRequest({ clientId, redirectUri, scopes, state: Crypto.randomUUID() });
@@ -235,13 +239,71 @@ export const saveChanges = async (permission, data) => {
     if (current !== session || sessionChanged() || response.status !== 204) throw new Error("Chưa xác nhận được thay đổi.");
 };
 
-export const materialRequest = async (url, method = "get", data, params, responseType) => {
-    const scope = method === "get" ? "material.read" : "material.write";
-    if (!authorized(scope) || sessionChanged()) throw new Error("Hết quyền.", { cause: "reauth" });
+export const libraryRequest = async (url, method = "get", data, params, options = {}) => {
+    const course = url.startsWith(endpoints.classes);
+    const scope = url.endsWith("/enroll/") ? "class.enroll" :
+        (course ? "class." : "material.") + (method === "get" ? "read" : "write");
+    if (!session || sessionChanged()) throw new Error("Phiên đã đổi.", { cause: "reauth" });
+    if (!web && (!authorized(scope) || refreshing)) await renew();
+    if (!authorized(scope)) throw new Error("Hết quyền.", { cause: "scope" });
     const current = session;
     const auth = headers(current.access);
-    if (data) auth["Content-Type"] = "multipart/form-data";
-    const result = await Apis({ url, method, data, params, responseType, headers: auth, timeout: 90000 });
+    if (data instanceof FormData) auth["Content-Type"] = "multipart/form-data";
+    if (options.tag) auth["If-Match"] = options.tag;
+    if (options.range) auth.Range = options.range;
+    let result;
+    try {
+        result = await Apis({ url, method, data, params, responseType: options.responseType,
+            headers: auth, signal: options.signal, timeout: 90000 });
+    } catch (error) {
+        if (error.response?.status === 401 && !web && current === session) {
+            await renew();
+            throw new Error("Đã làm mới phiên. Kiểm tra trước khi thử lại.", { cause: "renewed" });
+        }
+        throw error;
+    }
     if (current !== session || sessionChanged()) throw new Error("Phiên đã đổi.", { cause: "reauth" });
     return result;
+};
+
+export const openPrivate = async (url, course, signal) => {
+    if (!/^\/(materials|classes)\/[1-9]\d*\/(cover|content)\/$/.test(url)) throw new Error();
+    const params = course ? { course_id: course } : {};
+    if (web) {
+        const { data } = await libraryRequest(url, "get", null, params, { responseType: "blob", signal });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(data);
+        link.rel = "noopener noreferrer";
+        link.target = "_blank";
+        if (!/^(image\/|application\/pdf)/.test(data.type)) link.download =
+            data.type.includes("presentation") ? "hoc-lieu.pptx" : "hoc-lieu.docx";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+        return;
+    }
+    const files = require("expo-file-system/legacy");
+    const intent = require("expo-intent-launcher");
+    const scope = url.startsWith("/classes/") ? "class.read" : "material.read";
+    if (!authorized(scope)) await renew();
+    if (!authorized(scope) || !connected) throw new Error("Phiên đã đổi.", { cause: "reauth" });
+    const current = session;
+    const target = files.cacheDirectory + "qlhs-" + Crypto.randomUUID();
+    const source = origin + url + (course ? "?course_id=" + encodeURIComponent(course) : "");
+    const download = files.createDownloadResumable(source, target, { headers: headers(current.access) });
+    const cancel = () => download.cancelAsync().catch(() => {});
+    signal.addEventListener("abort", cancel);
+    const timer = setTimeout(cancel, 90000);
+    try {
+        const result = await download.downloadAsync();
+        if (signal.aborted || !result) return;
+        if (result.status !== 200 || current !== session) throw new Error();
+        const uri = await files.getContentUriAsync(target);
+        await intent.startActivityAsync("android.intent.action.VIEW", {
+            data: uri, flags: 1, type: result.mimeType || result.headers["Content-Type"]
+        });
+    } finally {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", cancel);
+        await files.deleteAsync(target, { idempotent: true });
+    }
 };

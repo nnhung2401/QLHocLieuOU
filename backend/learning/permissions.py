@@ -43,5 +43,20 @@ class MaterialPermission(Owner):
             request.method == "GET" or request.user.role == User.LECTURER)
 
     def has_object_permission(self, request, view, obj):
-        return (request.method == "GET" and obj.access == "OPEN" or
+        # GET lấy đúng đối tượng từ tập đã lọc theo cả ngữ cảnh lớp.
+        return (request.method == "GET" or
                 request.user.role == User.LECTURER and obj.owner_id == request.user.pk)
+
+
+class ClassPermission(Owner):
+    def has_permission(self, request, view):
+        if "access_token" in request.query_params or not request.headers.get("Authorization", "").lower().startswith("bearer "):
+            return False
+        if not super().has_permission(request, view):
+            return False
+        if view.action == "enroll":
+            return request.user.role == User.STUDENT
+        return request.method == "GET" or request.user.role == User.LECTURER
+
+    def has_object_permission(self, request, view, obj):
+        return request.method == "GET" or view.action == "enroll" or obj.teacher_id == request.user.pk

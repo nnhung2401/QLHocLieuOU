@@ -126,6 +126,9 @@ OAUTH2_PROVIDER = {
     "REFRESH_TOKEN_REUSE_PROTECTION": True,
     "REFRESH_TOKEN_GRACE_PERIOD_SECONDS": 0,
     "SCOPES": {
+        "class.read": "Xem lớp học",
+        "class.write": "Quản lý lớp và lộ trình của tôi",
+        "class.enroll": "Ghi danh lớp học",
         "material.read": "Xem học liệu",
         "material.write": "Tạo, sửa và gỡ học liệu của tôi",
         "profile.read": "Xem thông tin cá nhân",

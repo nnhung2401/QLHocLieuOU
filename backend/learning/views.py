@@ -1,20 +1,22 @@
+from hashlib import sha256
+
 from django.db import DatabaseError, transaction
-from django.db.models import Q
-from django.http import FileResponse, Http404
-from django.utils.cache import patch_cache_control
+
+from django.db.models import F, OuterRef, Prefetch, Q, Subquery
+from django.http import Http404
 from rest_framework import mixins
-from rest_framework.exceptions import ValidationError
 from rest_framework.pagination import PageNumberPagination
 from oauth2_provider.contrib.rest_framework import OAuth2Authentication
 from rest_framework import generics, parsers, permissions, renderers, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException, NotAuthenticated, PermissionDenied
+from rest_framework.exceptions import APIException, NotAuthenticated, PermissionDenied, ValidationError
 from rest_framework.response import Response
 
-from .material_files import cleanup
-from .models import Level, Material, Subject, Topic, User
+from .material_files import cleanup, private_response
+from .models import ClassMaterial, Enrollment, Level, Material, OnlineClass, Subject, Topic, User
 from .oauth import revoke_all
-from .permissions import MaterialPermission, Owner
+from .permissions import ClassPermission, MaterialPermission, Owner
+from .serializers import ClassSerializer, ClassWriteSerializer, RouteItemSerializer
 from .serializers import CatalogSerializer, MaterialSerializer, MaterialWriteSerializer
 from .serializers import PasswordSerializer, ProfileSerializer, UserSerializer, discard_upload, remove_previous, upload_avatar
 
@@ -140,7 +142,43 @@ class MaterialPagination(PageNumberPagination):
     page_size = 20
 
 
-class MaterialViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
+class LibraryViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
+    lookup_value_regex = "[1-9][0-9]{0,17}"
+
+    def dispatch(self, request, *args, **kwargs):
+        if request.method not in ("POST", "PATCH", "PUT", "DELETE"):
+            return super().dispatch(request, *args, **kwargs)
+        try:
+            with transaction.atomic():
+                response = super().dispatch(request, *args, **kwargs)
+                if response.status_code >= 400:
+                    transaction.set_rollback(True)
+                return response
+        except Exception:
+            cleanup(getattr(getattr(self, "saved_object", None), "new_files", []))
+            raise
+
+    def download(self, file):
+        if not file:
+            raise Http404
+        try:
+            return private_response(file, self.request.headers.get("Range"))
+        except FileNotFoundError:
+            raise Http404
+
+
+def filters(params, names):
+    if set(params) - set(names) or any(len(params.getlist(key)) != 1 for key in params):
+        raise ValidationError("Bộ lọc không hợp lệ.")
+    for key, value in params.items():
+        if key.endswith("_id") or key == "page":
+            if not value.isdecimal() or len(value) > 18 or int(value) < 1:
+                raise ValidationError({key: "Mã hoặc số trang không hợp lệ."})
+    if params.get("mine", "0") not in ("0", "1"):
+        raise ValidationError({"mine": "Chỉ nhận 0 hoặc 1."})
+
+
+class MaterialViewSet(LibraryViewSet):
     authentication_classes = [OAuth2Authentication]
     permission_classes = [MaterialPermission]
     parser_classes = [parsers.MultiPartParser, parsers.JSONParser]
@@ -162,17 +200,48 @@ class MaterialViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
         query = Material.objects.filter(active=True)
         if self.request.method != "GET":
             return query.select_for_update().filter(owner=user)
-        allowed = Q(access="OPEN")
+        params = self.request.query_params
+        listing = self.action == "list"
+        filters(params, ["q", "subject_id", "topic_id", "level_id", "course_id", "source", "mine",
+                         "page", "collection", "year_as_listed"] if listing else ["course_id"])
+        links = ClassMaterial.objects.filter(active=True, course__active=True)
         if user.role == User.LECTURER:
-            allowed |= Q(owner=user)
-        query = query.filter(allowed).select_related("topic__subject", "level")
-        if self.action == "list":
-            if self.request.query_params.get("mine") == "1":
+            links = links.filter(course__teacher=user)
+            personal = Q(owner=user)
+        else:
+            links = links.filter(course__enrollment__student=user, course__enrollment__status="ACTIVE")
+            personal = Q(pk__isnull=True)
+        if "course_id" in params:
+            links = links.filter(course_id=params["course_id"])
+            query = query.filter(pk__in=links.values("material_id"))
+        else:
+            allowed = Q(access="OPEN") | personal
+            if listing:
+                allowed |= Q(pk__in=links.values("material_id"))
+            query = query.filter(allowed)
+        if listing:
+            if params.get("mine") == "1":
                 query = query.filter(owner=user)
-            if self.request.query_params.get("source") == "OU":
-                query = query.filter(source="OU")
+            if "source" in params:
+                if params["source"] not in ("OU", "DEMO"):
+                    raise ValidationError({"source": "Nguồn không hợp lệ."})
+                query = query.filter(source=params["source"])
             else:
                 query = query.filter(topic__isnull=False, level__isnull=False)
+            term = " ".join(params.get("q", "").split())
+            if term:
+                query = query.filter(Q(title__icontains=term) | Q(source="OU") & (
+                    Q(author__icontains=term) | Q(record_id__icontains=term) |
+                    Q(subject_as_listed__icontains=term) | Q(description__icontains=term)))
+            if "subject_id" in params:
+                query = query.filter(topic__subject_id=params["subject_id"])
+            for key in ["topic_id", "level_id", "collection", "year_as_listed"]:
+                if key in params:
+                    query = query.filter(**{key: params[key]})
+        query = query.select_related("topic__subject", "level")
+        if self.action in ("list", "retrieve"):
+            query = query.prefetch_related(Prefetch("classmaterial_set", queryset=links.select_related("course"),
+                                                    to_attr="visible_links"))
         return query.order_by("-id")
 
     def create(self, request):
@@ -184,29 +253,21 @@ class MaterialViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
     def write(self, request, instance=None):
         serializer = self.get_serializer(instance, data=request.data, partial=instance is not None)
         serializer.is_valid(raise_exception=True)
-        self.material = serializer.material
-        self.material.save()
-        data = MaterialSerializer(self.material, context={"request": request}).data
+        self.saved_object = serializer.material
+        self.saved_object.save()
+        data = MaterialSerializer(self.saved_object, context={"request": request}).data
         return Response(data, status=200 if instance else 201)
 
     def destroy(self, request, pk=None):
         obj = self.get_object()
+        links = obj.classmaterial_set.filter(active=True)
+        if links.exists():
+            titles = links.filter(course__teacher=request.user).values_list("course__title", flat=True)
+            return Response({"detail": "Hãy tháo học liệu khỏi các lộ trình trước khi gỡ.",
+                             "classes": list(titles)}, status=409)
         obj.active = False
         obj.save(update_fields=["active", "updated_at"])
         return Response(status=204)
-
-    def dispatch(self, request, *args, **kwargs):
-        if request.method not in ("POST", "PATCH", "DELETE"):
-            return super().dispatch(request, *args, **kwargs)
-        try:
-            with transaction.atomic():
-                response = super().dispatch(request, *args, **kwargs)
-                if response.status_code >= 400:
-                    transaction.set_rollback(True)
-                return response
-        except Exception:
-            cleanup(getattr(getattr(self, "material", None), "new_files", []))
-            raise
 
     @action(detail=True, methods=["get"])
     def content(self, request, pk=None):
@@ -219,13 +280,139 @@ class MaterialViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
     def cover(self, request, pk=None):
         return self.download(self.get_object().cover)
 
-    def download(self, file):
-        if not file:
-            raise Http404
-        try:
-            response = FileResponse(file.open("rb"), as_attachment=True,
-                                    filename="hoc-lieu." + file.name.rsplit(".", 1)[-1])
-        except FileNotFoundError:
-            raise Http404
-        patch_cache_control(response, private=True, no_store=True)
+
+def route_version(course, links):
+    state = [(link.material_id, link.position, link.required) for link in links if link.active]
+    return '"' + sha256(str((course.pk, course.subject_id, str(course.fee), state)).encode()).hexdigest() + '"'
+
+
+class ClassViewSet(LibraryViewSet):
+    authentication_classes = [OAuth2Authentication]
+    permission_classes = [ClassPermission]
+    parser_classes = [parsers.MultiPartParser, parsers.JSONParser]
+    renderer_classes = [renderers.JSONRenderer]
+    pagination_class = MaterialPagination
+    http_method_names = ["get", "post", "patch", "put"]
+    required_alternate_scopes = {
+        "GET": [["class.read"]], "POST": [["class.write"]],
+        "PATCH": [["class.write"]], "PUT": [["class.write"]],
+    }
+
+    def get_serializer_class(self):
+        if self.action in ("create", "partial_update"):
+            return ClassWriteSerializer
+        return ClassSerializer
+
+    def get_queryset(self):
+        user = self.request.user
+        query = OnlineClass.objects.all()
+        if self.request.method != "GET":
+            query = query.select_for_update()
+            if self.action == "enroll":
+                return query.filter(active=True)
+            return query.filter(teacher=user)
+        params = self.request.query_params
+        filters(params, ["mine", "page"] if self.action == "list" else [])
+        query = query.select_related("subject", "teacher")
+        if user.role == User.LECTURER:
+            query = query.filter(teacher=user)
+        else:
+            enrolled = Enrollment.objects.filter(course_id=OuterRef("pk"), student=user)
+            query = query.filter(active=True).annotate(status=Subquery(enrolled.values("status")))
+            if params.get("mine") == "1":
+                query = query.filter(status__isnull=False)
+        return query.order_by("-id")
+
+    def create(self, request):
+        return self.write(request)
+
+    def partial_update(self, request, pk=None):
+        return self.write(request, self.get_object())
+
+    def write(self, request, instance=None):
+        serializer = self.get_serializer(instance, data=request.data, partial=instance is not None)
+        serializer.is_valid(raise_exception=True)
+        self.saved_object = serializer.course
+        self.saved_object.save()
+        return Response(ClassSerializer(self.saved_object, context={"request": request}).data,
+                        status=200 if instance else 201)
+
+    @action(detail=True, methods=["get"])
+    def cover(self, request, pk=None):
+        return self.download(self.get_object().cover)
+
+    def retrieve(self, request, pk=None):
+        course = self.get_object()
+        data = self.get_serializer(course).data
+        response = Response(data)
+        if data["editable"] or data["status"] == "ACTIVE":
+            links = list(course.classmaterial_set.filter(active=True).select_related("material").order_by("position"))
+            data["materials"] = [{"material_id": row.material_id, "title": row.material.title,
+                                  "required": row.required, "source": row.material.source}
+                                 for row in links if row.material.active]
+            if data["editable"]:
+                response["ETag"] = route_version(course, links)
+        return response
+
+    @action(detail=True, methods=["post"], required_alternate_scopes={"POST": [["class.enroll"]]})
+    def enroll(self, request, pk=None):
+        course = self.get_object()
+        if request.data or request.query_params:
+            raise ValidationError("Không gửi tài khoản, học phí hoặc trạng thái khi ghi danh.")
+        row, created = Enrollment.objects.get_or_create(
+            course=course, student=request.user, defaults={"status": "PENDING" if course.fee else "ACTIVE"})
+        return Response({"id": row.pk, "status": row.status, "fee": str(course.fee)}, status=201 if created else 200)
+
+    @action(detail=True, methods=["put"], parser_classes=[parsers.JSONParser])
+    def materials(self, request, pk=None):
+        course = self.get_object()
+        before = request.headers.get("If-Match")
+        if not before:
+            return Response({"detail": "Cần tải lộ trình trước khi lưu."}, status=428)
+        links = list(course.classmaterial_set.select_for_update().order_by("position"))
+        if before != route_version(course, links):
+            return Response({"detail": "Lộ trình đã thay đổi. Hãy tải lại trước khi sửa."}, status=412)
+        serializer = RouteItemSerializer(data=request.data, many=True)
+        serializer.is_valid(raise_exception=True)
+        items = serializer.validated_data
+        ids = [item["material_id"] for item in items]
+        if len(set(ids)) != len(ids):
+            raise ValidationError("Học liệu bị trùng.")
+        current = {row.material_id: row for row in links}
+        selected = Material.objects.select_for_update().filter(pk__in=set(ids) | set(current)).order_by("pk")
+        materials = {obj.pk: obj for obj in selected}
+        valid_topics = set(Topic.objects.filter(subject=course.subject, active=True).values_list("pk", flat=True))
+        restricted = []
+        for item in items:
+            obj = materials.get(item["material_id"])
+            if (not obj or not obj.active or obj.topic_id not in valid_topics or not obj.level_id
+                    or obj.source == "OU" and item["required"]):
+                raise ValidationError("Học liệu không hợp lệ, khác môn hoặc bản thư mục được đặt bắt buộc.")
+            if obj.access == "CLASS":
+                if obj.owner_id != request.user.pk or not obj.file:
+                    raise PermissionDenied()
+                restricted.append(obj.pk)
+        others = ClassMaterial.objects.filter(material_id__in=restricted, active=True).exclude(course=course)
+        if not course.fee:
+            others = others.filter(course__fee__gt=0)
+        if others.exists():
+            raise ValidationError("Tài liệu hạn chế của lớp có phí chỉ được gắn một lớp.")
+        # Dời cả dãy ra ngoài vùng đích trước khi đổi chỗ hai mục.
+        offset = max([row.position for row in links] + [0]) + len(items) + len(links)
+        course.classmaterial_set.update(position=F("position") + offset)
+        ordered = []
+        for index, item in enumerate(items, 1):
+            key = item["material_id"]
+            link = current.pop(key, None) or ClassMaterial(course=course, material_id=key)
+            link.position = index
+            link.active = True
+            link.required = item["required"]
+            link.save()
+            ordered.append(link)
+        for index, link in enumerate(current.values(), len(items) + 1):
+            link.active = False
+            link.position = index
+            link.save(update_fields=["position", "active"])
+        response = Response(items)
+        response["ETag"] = route_version(course, ordered)
         return response

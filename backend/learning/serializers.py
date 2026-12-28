@@ -12,7 +12,7 @@ from PIL import Image
 from rest_framework import serializers
 from rest_framework.exceptions import APIException
 
-from .models import Level, Material, Topic, User
+from .models import Level, Material, OnlineClass, Subject, Topic, User
 
 
 class AvatarUploadError(APIException):
@@ -189,7 +189,12 @@ class MaterialSerializer(serializers.ModelSerializer):
     subject = serializers.CharField(source="topic.subject.name", default="")
     topic = serializers.CharField(source="topic.name", default="")
     level = serializers.CharField(source="level.name", default="")
+    courses = serializers.SerializerMethodField()
     editable = serializers.SerializerMethodField()
+
+    def get_courses(self, obj):
+        return [{"id": row.course_id, "title": row.course.title} for row in getattr(obj, "visible_links", [])]
+
     has_file = serializers.SerializerMethodField()
     has_link = serializers.SerializerMethodField()
     has_cover = serializers.SerializerMethodField()
@@ -197,7 +202,7 @@ class MaterialSerializer(serializers.ModelSerializer):
     class Meta:
         model = Material
         fields = ["id", "title", "type", "access", "subject_id", "subject", "topic_id", "topic",
-                  "level_id", "level", "description", "editable", "has_file", "has_link", "has_cover",
+                  "level_id", "level", "description", "courses", "editable", "has_file", "has_link", "has_cover",
                   "source", "record_id", "author", "collection", "year_as_listed", "subject_as_listed"]
 
     def get_editable(self, obj):
@@ -239,3 +244,59 @@ class MaterialWriteSerializer(serializers.ModelSerializer):
         obj.clean()
         self.material = obj
         return attrs
+
+
+class ClassSerializer(serializers.ModelSerializer):
+    subject = serializers.CharField(source="subject.name")
+    teacher = serializers.SerializerMethodField()
+    status = serializers.CharField(read_only=True, default=None)
+    has_cover = serializers.SerializerMethodField()
+    editable = serializers.SerializerMethodField()
+
+    class Meta:
+        model = OnlineClass
+        fields = ["id", "subject_id", "subject", "teacher", "title", "description", "fee", "active",
+                  "has_cover", "editable", "status"]
+
+    def get_teacher(self, obj):
+        return obj.teacher.get_full_name() or obj.teacher.username
+
+    def get_has_cover(self, obj):
+        return bool(obj.cover)
+
+    def get_editable(self, obj):
+        return self.context["request"].user.pk == obj.teacher_id
+
+
+class ClassWriteSerializer(serializers.ModelSerializer):
+    active = serializers.BooleanField(default=True)
+    subject_id = serializers.PrimaryKeyRelatedField(source="subject", queryset=Subject.objects.filter(active=True))
+    fee = serializers.DecimalField(max_digits=12, decimal_places=0, min_value=0)
+    cover = serializers.FileField(required=False, write_only=True)
+
+    class Meta:
+        model = OnlineClass
+        fields = ["title", "description", "fee", "cover", "subject_id", "active"]
+
+    def validate(self, attrs):
+        data = self.initial_data
+        if not attrs or set(data) - set(self.fields) or any(
+                hasattr(data, "getlist") and len(data.getlist(key)) != 1 for key in data):
+            raise serializers.ValidationError("Thiếu, thừa hoặc trùng trường.")
+        obj = self.instance or OnlineClass(teacher=self.context["request"].user)
+        for field, value in attrs.items():
+            setattr(obj, field, value)
+        obj.clean()
+        self.course = obj
+        return attrs
+
+
+class RouteItemSerializer(serializers.Serializer):
+    material_id = serializers.IntegerField(min_value=1, max_value=9223372036854775807)
+    required = serializers.BooleanField()
+
+    def to_internal_value(self, data):
+        if (not isinstance(data, dict) or set(data) != set(self.fields)
+                or type(data["required"]) is not bool or type(data["material_id"]) is not int):
+            raise serializers.ValidationError("Mỗi mục cần mã số và cờ bắt buộc.")
+        return super().to_internal_value(data)

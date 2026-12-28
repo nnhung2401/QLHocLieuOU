@@ -12,6 +12,7 @@ export const connected = local || (!!origin && /^https:\/\/[a-z0-9.-]+(:\d+)?$/i
     (!web || !url || url === origin));
 
 export const endpoints = {
+    classes: "/classes/",
     subjects: "/subjects/",
     topics: "/topics/",
     levels: "/levels/",
@@ -27,7 +28,7 @@ export const endpoints = {
 
 const Apis = axios.create({ baseURL: connected ? origin : null, timeout: 30000 });
 Apis.interceptors.request.use(config => {
-    const material = /^\/materials\/[1-9]\d*\/(content\/|cover\/)?$/.test(config.url);
+    const material = /^\/(materials|classes)\/[1-9]\d*\/(content\/|cover\/|materials\/|enroll\/)?$/.test(config.url);
     if (!connected || config.baseURL !== origin || (!material && !Object.values(endpoints).includes(config.url)))
         throw new Error("Kết nối không được phép.");
     return config;

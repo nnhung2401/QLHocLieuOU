@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, AppState, Linking } from "react-native";
+import { AppState, Linking } from "react-native";
 import { NavigationContainer } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { web } from "./configs/Apis";
 import * as Auth from "./configs/Auth";
+import Startup from "./components/Startup";
+import Classes from "./screens/Classes";
 import Materials from "./screens/Materials";
 import Login from "./screens/User/Login";
 import Register from "./screens/User/Register";
@@ -145,7 +147,7 @@ const App = () => {
         };
     }, []);
 
-    if (starting) return <ActivityIndicator color="#061454" accessibilityLabel="Đang kiểm tra phiên" />;
+    if (starting) return <Startup />;
 
     return (
         <NavigationContainer>
@@ -154,6 +156,9 @@ const App = () => {
                     <Stack.Screen name="Profile" options={{ title: "Hồ sơ | Học liệu số" }}>
                         {props => <Profile {...props} user={user} update={setUser} login={login} end={end}
                             permission={permission} clear={() => setPermission(null)} message={message} busy={busy} />}
+                    </Stack.Screen>
+                    <Stack.Screen name="Classes" options={{ title: "Lớp học | Học liệu số" }}>
+                        {props => <Classes {...props} user={user} login={login} end={end} message={message} />}
                     </Stack.Screen>
                     <Stack.Screen name="Materials" options={{ title: "Quản lý học liệu | Học liệu số" }}>
                         {props => <Materials {...props} user={user} login={login} end={end} message={message} />}

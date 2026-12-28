@@ -338,7 +338,10 @@ class MaterialTests(Scenario, TransactionTestCase):
         tracemalloc.start()
         try:
             start = time.perf_counter()
-            result = self.api.get(url + "content/", HTTP_RANGE="bytes=0-20")
+            part = self.api.get(url + "content/", HTTP_RANGE="bytes=0-20")
+            self.assertEqual(part.status_code, 206)
+            self.assertEqual(len(b"".join(part.streaming_content)), 21)
+            result = self.api.get(url + "content/")
             self.assertEqual(result.status_code, 200)
             self.assertTrue(result.streaming)
             self.assertEqual(sum(map(len, result.streaming_content)), 30 * MIB)

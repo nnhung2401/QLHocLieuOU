@@ -1,4 +1,5 @@
 import logging
+import re
 import uuid
 from pathlib import Path
 from xml.etree import ElementTree
@@ -8,6 +9,8 @@ from zlib import error as CompressionError
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.files.storage import FileSystemStorage
+from django.http import FileResponse, HttpResponse, StreamingHttpResponse
+from django.utils.cache import patch_cache_control
 from PIL import Image
 
 
@@ -49,7 +52,9 @@ def office_valid(file, ext):
         for item in items:
             name = item.filename.lower()
             if (name in names or name.startswith("/") or "\\" in name or ".." in name.split("/")
-                    or ":" in name or "vbaproject" in name or name.endswith((".exe", ".dll", ".bin"))
+                    or ":" in name or "vba" in name or "activex/" in name or "embeddings/" in name
+                    or name.endswith((".exe", ".dll"))
+                    or name.endswith(".bin") and not re.fullmatch(r"(word|ppt)/printersettings/printersettings[0-9]+\.bin", name)
                     or item.flag_bits & 1 or item.compress_type not in (0, 8)):
                 return False
             names.add(name)
@@ -135,12 +140,48 @@ def validate_upload(file, cover=False):
 
 
 def cleanup(files):
-    from .models import Material
+    from .models import Material, OnlineClass
 
     for field, name in files:
         try:
-            if not Material.objects.filter(file=name).exists() and not Material.objects.filter(cover=name).exists():
+            if (not Material.objects.filter(file=name).exists() and not Material.objects.filter(cover=name).exists()
+                    and not OnlineClass.objects.filter(cover=name).exists()):
                 field.storage.delete(name)
         except Exception:
             logging.getLogger(__name__).warning("Cần đối soát tệp học liệu chưa dọn.")
 
+
+
+def chunks(file, start, length):
+    with file.open("rb") as stream:
+        stream.seek(start)
+        while length:
+            block = stream.read(min(length, 65536))
+            if not block:
+                break
+            yield block
+            length -= len(block)
+
+
+def private_response(file, header):
+    ext = Path(file.name).suffix.lower()
+    if ext != ".mp4" or not header:
+        response = FileResponse(file.open("rb"), as_attachment=ext != ".mp4", filename="hoc-lieu" + ext)
+    else:
+        size = file.size
+        match = re.fullmatch(r"bytes=([0-9]{0,18})-([0-9]{0,18})", header)
+        first, last = match.groups() if match else ("", "")
+        start = int(first) if first else max(0, size - int(last or 0))
+        end = min(int(last), size - 1) if first and last else size - 1
+        if start > end:
+            response = HttpResponse(status=416)
+            response["Content-Range"] = f"bytes */{size}"
+        else:
+            length = end - start + 1
+            response = StreamingHttpResponse(chunks(file, start, length), status=206, content_type="video/mp4")
+            response["Content-Range"] = f"bytes {start}-{end}/{size}"
+            response["Content-Length"] = length
+    if ext == ".mp4":
+        response["Accept-Ranges"] = "bytes"
+    patch_cache_control(response, private=True, no_store=True)
+    return response

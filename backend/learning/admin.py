@@ -13,7 +13,7 @@ from django.utils.html import format_html
 from oauth2_provider.models import Application, AccessToken, Grant, RefreshToken
 
 from .material_files import cleanup
-from .models import Level, LoginLink, Material, Subject, Topic, User
+from .models import ClassMaterial, Enrollment, Level, LoginLink, Material, OnlineClass, Subject, Topic, User
 from .oauth import has_active_app_session, lock_user, revoke_all
 
 
@@ -103,7 +103,8 @@ class AccountAdmin(UserAdmin):
             kwargs["queryset"] = db_field.remote_field.model.objects.filter(
                 content_type__app_label="learning",
                 codename__in=[f"{action}_{model}" for action in ("view", "add", "change")
-                              for model in ("user", "subject", "topic", "level", "material")],
+                              for model in ("user", "subject", "topic", "level", "material", "onlineclass")]
+                             + ["view_classmaterial", "view_enrollment"],
             )
         return super().formfield_for_manytomany(db_field, request, **kwargs)
 
@@ -229,3 +230,68 @@ class MaterialAdmin(CatalogAdmin):
         except Exception:
             cleanup(getattr(getattr(request, "saved_material", None), "new_files", []))
             raise
+
+
+class ClassForm(forms.ModelForm):
+    class Meta:
+        model = OnlineClass
+        fields = "__all__"
+        widgets = {"cover": forms.FileInput}
+
+
+@admin.register(OnlineClass, site=admin_site)
+class ClassAdmin(CatalogAdmin):
+    form = ClassForm
+    list_display = ["id", "title", "subject", "teacher", "fee", "active"]
+    list_select_related = ["subject", "teacher"]
+    list_filter = ["active", "subject"]
+    ordering = ["-id"]
+    search_fields = ["title", "teacher__username"]
+
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == "teacher":
+            kwargs["queryset"] = User.objects.filter(is_active=True, role=User.LECTURER)
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
+    def get_exclude(self, request, obj=None):
+        if obj and not self.has_change_permission(request, obj):
+            return ["cover"]
+        return super().get_exclude(request, obj)
+
+    def save_model(self, request, obj, form, change):
+        request.saved_course = obj
+        super().save_model(request, obj, form, change)
+
+    def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
+        try:
+            return super().changeform_view(request, object_id, form_url, extra_context)
+        except Exception:
+            cleanup(getattr(getattr(request, "saved_course", None), "new_files", []))
+            raise
+
+
+@admin.register(ClassMaterial, site=admin_site)
+class ClassMaterialAdmin(admin.ModelAdmin):
+    list_display = ["course", "material", "position", "required", "active"]
+    list_filter = ["active", "required"]
+    search_fields = ["course__title", "material__title"]
+    ordering = ["course_id", "position"]
+    list_select_related = ["course", "material"]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(Enrollment, site=admin_site)
+class EnrollmentAdmin(ClassMaterialAdmin):
+    list_display = ["course", "student", "registered_at", "status"]
+    list_filter = ["status"]
+    search_fields = ["course__title", "student__username"]
+    ordering = ["-registered_at"]
+    list_select_related = ["course", "student"]
