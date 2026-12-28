@@ -524,3 +524,67 @@ class PaymentEvent(models.Model):
     class Meta:
         verbose_name = "Thông báo thanh toán"
         verbose_name_plural = "Thông báo thanh toán"
+
+
+class LearningPlan(models.Model):
+    student = models.ForeignKey(User, on_delete=models.PROTECT)
+    generated_at = models.DateTimeField(auto_now_add=True)
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["student", "active", "id"], name="student_active_plan")]
+
+    def clean(self):
+        if self.student_id and self.active:
+            qs = LearningPlan.objects.filter(student_id=self.student_id, active=True)
+            if self.pk:
+                qs = qs.exclude(pk=self.pk)
+            if qs.exists():
+                raise ValidationError("Mỗi sinh viên chỉ có một lộ trình hiện hành.")
+
+
+class PlanItem(models.Model):
+    KINDS = {"MATERIAL": "Học liệu", "COURSE": "Lớp học", "EXERCISE": "Bài tập"}
+    plan = models.ForeignKey(LearningPlan, related_name="items", on_delete=models.PROTECT)
+    position = models.PositiveIntegerField()
+    kind = models.CharField(max_length=8, choices=KINDS)
+    material = models.ForeignKey(Material, null=True, blank=True, on_delete=models.PROTECT)
+    course = models.ForeignKey(OnlineClass, null=True, blank=True, on_delete=models.PROTECT)
+    exercise_text = models.TextField(blank=True)
+    exercise_completed = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["position"]
+        constraints = [
+            models.UniqueConstraint(fields=["plan", "position"], name="unique_plan_position"),
+            models.UniqueConstraint(fields=["plan", "material"], name="unique_plan_material"),
+            models.UniqueConstraint(fields=["plan", "course"], name="unique_plan_course"),
+            models.CheckConstraint(condition=Q(position__gt=0), name="plan_item_positive_position"),
+            models.CheckConstraint(
+                name="plan_item_target_kind",
+                condition=(
+                    Q(kind="MATERIAL", material__isnull=False, course=None, exercise_text="", exercise_completed=False)
+                    | Q(kind="COURSE", course__isnull=False, material=None, exercise_text="", exercise_completed=False)
+                    | Q(kind="EXERCISE", material=None, course=None)
+                ),
+            ),
+        ]
+
+    def clean(self):
+        if self.kind == "EXERCISE" and not self.exercise_text.strip():
+            raise ValidationError({"exercise_text": "Nhập nội dung bài tập tự luyện."})
+
+
+class Notification(models.Model):
+    MILESTONES = {25: "25%", 50: "50%", 75: "75%", 100: "100%"}
+    plan = models.ForeignKey(LearningPlan, related_name="notifications", on_delete=models.PROTECT)
+    milestone = models.PositiveSmallIntegerField(choices=MILESTONES)
+    created_at = models.DateTimeField(auto_now_add=True)
+    read_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["plan", "milestone"], name="unique_plan_milestone"),
+            models.CheckConstraint(condition=Q(milestone__in=[25, 50, 75, 100]), name="valid_notification_milestone"),
+        ]
+        indexes = [models.Index(fields=["plan", "created_at", "id"], name="plan_notification_order")]
