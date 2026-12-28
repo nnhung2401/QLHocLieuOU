@@ -447,3 +447,32 @@ class QuizAnswer(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["attempt", "question"], name="one_quiz_answer")]
+
+
+class StudySession(models.Model):
+    student = models.ForeignKey(User, on_delete=models.PROTECT)
+    material = models.ForeignKey(Material, on_delete=models.PROTECT)
+    enrollment = models.ForeignKey(Enrollment, on_delete=models.PROTECT, null=True)
+    open_ref = models.CharField(max_length=64)
+    started_at = models.DateTimeField()
+    last_seen_at = models.DateTimeField()
+    ended_at = models.DateTimeField(null=True)
+    active_seconds = models.PositiveIntegerField(default=0)
+    last_sequence = models.PositiveIntegerField(default=0)
+    completed_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["student", "open_ref"], name="student_open_ref")]
+        indexes = [models.Index(fields=["student", "ended_at"], name="student_session_end")]
+
+
+class Feedback(models.Model):
+    enrollment = models.ForeignKey(Enrollment, on_delete=models.PROTECT)
+    teacher = models.ForeignKey(User, on_delete=models.PROTECT)
+    evaluation = models.TextField()
+    suggestion = models.TextField()
+    send_ref = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["teacher", "send_ref"], name="teacher_send_ref")]

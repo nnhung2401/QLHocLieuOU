@@ -5,12 +5,20 @@ import { usePreventRemove } from "@react-navigation/native";
 import { libraryRequest } from "../configs/Auth";
 import { web } from "../configs/Apis";
 import { local } from "./Library";
+import { Fade, Meter } from "./Progress";
 import styles from "../styles/Styles";
 
-const TakeQuiz = ({ attempt, close, show, end }) => {
+const TakeQuiz = ({ attempt, scroll, close, show, end }) => {
     const { id, questions } = attempt;
     const url = "/attempts/" + id + "/";
-    const [index, move] = useState(0);
+    const [index, setIndex] = useState(0);
+    const [grid, expand] = useState(false);
+    const move = value => {
+        setIndex(value);
+        expand(false);
+        ask("");
+        scroll.current?.scrollTo({ y: 0, animated: false });
+    };
     const [answers, setAnswers] = useState(() =>
         Object.fromEntries(attempt.answers.map(a => [a.question_id, a.choice_id])));
     const [status, setStatus] = useState(attempt.version ? "Đã lưu" : "");
@@ -18,13 +26,13 @@ const TakeQuiz = ({ attempt, close, show, end }) => {
     const [busy, setBusy] = useState(false);
     const [conflict, setConflict] = useState(false);
     const [error, setError] = useState("");
-    const state = useRef({ version: attempt.version, answers, dirty: false, retries: 0 }).current;
+    const state = useRef({ version: attempt.version, answers, saved: answers, uncertain: [], dirty: false, retries: 0 }).current;
     const question = questions[index];
     const count = Object.values(answers).filter(Boolean).length;
 
-    const payload = values => ({
+    const payload = (values, rows = questions) => ({
         version: state.version,
-        answers: questions.map(q => ({ question_id: q.id, choice_id: values[q.id] ?? null }))
+        answers: rows.map(q => ({ question_id: q.id, choice_id: values[q.id] ?? null }))
     });
 
     const failed = e => {
@@ -46,13 +54,24 @@ const TakeQuiz = ({ attempt, close, show, end }) => {
         clearTimeout(state.timer);
         if (state.closed || state.saving || state.submitting || !state.dirty) return;
         const values = state.answers;
+        // Khi mất phản hồi, cả câu vừa đổi về giá trị cũ cũng cần kiểm tra phiên bản.
+        const changed = questions.filter(q => state.uncertain.includes(q.id) ||
+            (state.saved[q.id] ?? null) !== (values[q.id] ?? null));
+        if (!changed.length) {
+            state.dirty = false;
+            setStatus(state.version ? "Đã lưu" : "Chưa chọn");
+            return;
+        }
+        state.uncertain = changed.map(q => q.id);
         setStatus("Đang lưu…");
         setError("");
-        state.saving = libraryRequest(url + "draft/", "patch", payload(values));
+        state.saving = libraryRequest(url + "draft/", "patch", payload(values, changed));
         try {
             const { data } = await state.saving;
             if (state.closed) return;
             state.version = data.version;
+            state.saved = values;
+            state.uncertain = [];
             state.dirty = state.answers !== values;
             state.retries = 0;
             setStatus(state.dirty ? "Chưa lưu" : "Đã lưu");
@@ -127,6 +146,14 @@ const TakeQuiz = ({ attempt, close, show, end }) => {
     return <>
         <Text style={local.label}>{attempt.title}</Text>
         <Text accessibilityLiveRegion="polite">Đã chọn {count}/{questions.length} câu · {status || "Chưa chọn"}</Text>
+        <Meter value={100 * count / questions.length} label="Tỷ lệ đã chọn" />
+        <Button mode="outlined" onPress={() => expand(!grid)}>{grid ? "Ẩn số câu" : "Chọn số câu"}</Button>
+        {grid && <View style={local.row}>{questions.map((q, i) =>
+            <Pressable key={q.id} accessibilityRole="button" accessibilityState={{ selected: i === index }}
+                accessibilityLabel={"Câu " + (i + 1) + (answers[q.id] ? ", đã chọn" : ", chưa chọn")}
+                onPress={() => move(i)} style={[local.choice, { minWidth: 44, minHeight: 44 }, i === index && local.selected]}>
+                <Text style={i === index ? local.white : local.text}>{i === index ? "Đang làm " : ""}{i + 1}{answers[q.id] ? " ✓" : ""}</Text>
+            </Pressable>)}</View>}
         {!!error && <Text style={styles.error}>{error}</Text>}
         {conflict ? <Button disabled={busy} onPress={async () => {
             setBusy(true);
@@ -137,13 +164,14 @@ const TakeQuiz = ({ attempt, close, show, end }) => {
             finally { setBusy(false); }
         }}>Tải lại bài</Button> :
             error && state.dirty ? <Button disabled={busy} onPress={save}>Thử lại</Button> : null}
-        <Text style={local.label}>Câu {index + 1}. {question.prompt}</Text>
+        <Fade key={question.id}><Text accessibilityRole="header" accessibilityLiveRegion="polite" style={local.label}>
+            Câu {index + 1}. {question.prompt}</Text></Fade>
         {question.choices.map(c => {
             const selected = answers[question.id] === c.id;
             return <Pressable key={c.id} accessibilityRole="radio" disabled={busy || conflict}
-                accessibilityState={{ checked: selected }} style={[local.choice, selected && local.selected]}
+                aria-checked={selected} accessibilityState={{ checked: selected }} style={[local.choice, { minHeight: 44 }, selected && local.selected]}
                 onPress={() => choose(c.id)}>
-                <Text style={[local.text, selected && local.white]}>{c.text}</Text>
+                <Text style={[local.text, selected && local.white]}>{selected ? "✓ " : ""}{c.text}</Text>
             </Pressable>;
         })}
         <View style={local.row}>

@@ -126,6 +126,10 @@ OAUTH2_PROVIDER = {
     "REFRESH_TOKEN_REUSE_PROTECTION": True,
     "REFRESH_TOKEN_GRACE_PERIOD_SECONDS": 0,
     "SCOPES": {
+        "study.read": "Xem quá trình học của mình",
+        "study.write": "Ghi nhận phiên học và xác nhận hoàn thành",
+        "progress.read": "Theo dõi tiến độ lớp phụ trách",
+        "feedback.write": "Nhận xét sinh viên trong lớp phụ trách",
         "quiz.read": "Xem đề kiểm tra phụ trách",
         "quiz.write": "Quản lý đề kiểm tra phụ trách",
         "quiz.attempt": "Làm bài và xem kết quả của mình",

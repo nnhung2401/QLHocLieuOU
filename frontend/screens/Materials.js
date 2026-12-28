@@ -127,6 +127,8 @@ const Materials = ({ route, user, navigation, login, end, message }) => {
                             {authorized("discussion.read") ? "Trao đổi học liệu" : "Xin quyền đọc trao đổi"}</Button>}
                     {!!item.description && <Text style={local.text}>{item.description}</Text>}
                     {item.has_cover ? <Button onPress={() => open(true)}>Xem bìa</Button> : <Text>Chưa có ảnh bìa</Text>}
+                    {web && item.has_file && item.type === "VIDEO" && user.role === "STUDENT" &&
+                        !authorized("study.write") && <Button onPress={() => login("study.write")}>Xin quyền ghi nhận học tập</Button>}
                     {video ? <Video url={path(item.id) + "content/"} course={course} /> :
                         (item.has_file || item.has_link) && <Button mode="outlined" onPress={() => open(false)}>
                             {item.has_file ? "Mở tệp" : "Mở trang nguồn"}</Button>}

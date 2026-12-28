@@ -13,7 +13,7 @@ from django.utils.html import format_html
 from oauth2_provider.models import Application, AccessToken, Grant, RefreshToken
 
 from .material_files import cleanup
-from .models import Quiz, QuizAttempt
+from .models import Feedback, Quiz, QuizAttempt, StudySession
 from .models import Conversation, ForumPost, MaterialPost, Message
 from .models import ClassMaterial, Enrollment, Level, LoginLink, Material, OnlineClass, Subject, Topic, User
 from .oauth import has_active_app_session, lock_user, revoke_all
@@ -366,3 +366,13 @@ class AttemptAdmin(ConversationAdmin):
 
     def has_change_permission(self, request, obj=None):
         return False
+
+
+@admin.register(StudySession, site=admin_site)
+class StudyAdmin(AttemptAdmin):
+    list_display = ["id", "material_id", "enrollment_id", "started_at", "ended_at", "active_seconds"]
+
+
+@admin.register(Feedback, site=admin_site)
+class FeedbackAdmin(AttemptAdmin):
+    list_display = ["id", "teacher_id", "enrollment_id", "created_at"]

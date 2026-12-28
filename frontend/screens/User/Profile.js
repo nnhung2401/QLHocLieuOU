@@ -28,7 +28,8 @@ const Profile = ({ navigation, user, update, login, end, permission, clear, mess
         setError("");
         setSaved(false);
         if (!authorized(scope)) return login(scope);
-        if (scope.startsWith("quiz.") || scope.startsWith("class.") || scope.startsWith("discussion.")) navigation.navigate("Classes");
+        if (scope.startsWith("study.")) navigation.navigate("Dashboard");
+        else if (scope === "progress.read" || scope === "feedback.write" || scope.startsWith("quiz.") || scope.startsWith("class.") || scope.startsWith("discussion.")) navigation.navigate("Classes");
         else if (scope.startsWith("material.")) navigation.navigate("Materials");
         else if (scope === "password.change") navigation.navigate("ChangePassword");
         else {
@@ -123,6 +124,8 @@ const Profile = ({ navigation, user, update, login, end, permission, clear, mess
                     onPress={() => open("material.read")}>Học liệu</Button>
                 <Button mode="outlined" textColor="#061454" disabled={busy || loading} style={styles.action}
                     onPress={() => open("class.read")}>Lớp học</Button>
+                {user.role === "STUDENT" && <Button mode="outlined" textColor="#061454" disabled={busy || loading}
+                    style={styles.action} onPress={() => open("study.read")}>Tiến độ của tôi</Button>}
                 <Button textColor="#061454" disabled={busy || loading} style={styles.action}
                     onPress={() => open("password.change")}>Đổi mật khẩu</Button>
                 <Button textColor="#A01524" disabled={busy || loading} onPress={() => end(true)}>Đăng xuất</Button>

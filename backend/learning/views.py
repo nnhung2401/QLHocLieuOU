@@ -1,6 +1,7 @@
 from decimal import Decimal, ROUND_HALF_UP
 from hashlib import sha256
 
+from django.core.signing import TimestampSigner
 from django.db import DatabaseError, transaction
 
 from django.db.models import prefetch_related_objects, F, OuterRef, Prefetch, Q, Subquery
@@ -283,7 +284,13 @@ class MaterialViewSet(LibraryViewSet):
         obj = self.get_object()
         if obj.external_url:
             return Response({"url": obj.external_url, "kind": "source" if obj.source == "OU" else "link"})
-        return self.download(obj.file)
+        response = self.download(obj.file)
+        if (request.user.role == User.STUDENT and "study.write" in request.auth.scope.split()
+                and response.status_code in (200, 206)):
+            course = request.query_params.get("course_id") or 0
+            response["X-Study-Proof"] = TimestampSigner(salt="learning.content").sign(
+                f"{request.user.pk}:{obj.pk}:{course}:{obj.updated_at.timestamp()}")
+        return response
 
     @action(detail=True, methods=["get"])
     def cover(self, request, pk=None):

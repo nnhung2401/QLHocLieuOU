@@ -3,6 +3,7 @@ import { Text, View } from "react-native";
 import { Button, TextInput } from "react-native-paper";
 import AccountScreen from "../components/AccountScreen";
 import { Choices, local, Pager, useLibrary, useList } from "../components/Library";
+import { Fade, Meter } from "../components/Progress";
 import TakeQuiz from "../components/TakeQuiz";
 import { authorized, libraryRequest } from "../configs/Auth";
 import { endpoints } from "../configs/Apis";
@@ -124,14 +125,15 @@ const Quizzes = ({ route, user, navigation, end, login }) => {
             {form ? <QuizForm {...form} save={save} busy={busy} close={close} /> :
                 attempt ? attempt.submitted_at ? <>
                     <Text style={local.label}>{attempt.title}</Text>
-                    <Text style={local.heading}>{attempt.total_score}/10</Text>
+                    <Fade><Text style={local.heading}>{attempt.total_score}/10</Text></Fade>
                     <Text>Đúng {attempt.correct}/{attempt.total} câu</Text>
                     {attempt.topics.map(t => <View key={t.topic_id} style={local.entry}>
                         <Text style={local.label}>{t.name}</Text>
                         <Text>{t.correct}/{t.total} câu đúng · {t.percent}% · {t.level}</Text>
+                        <Meter label={t.name} value={Number(t.percent)} />
                     </View>)}
                     <Button onPress={close}>Về danh sách đề</Button>
-                </> : <TakeQuiz key={attempt.id + "-" + attempt.version} attempt={attempt} end={end} close={close}
+                </> : <TakeQuiz scroll={scroll} key={attempt.id + "-" + attempt.version} attempt={attempt} end={end} close={close}
                     show={value => { show(value); scroll.current?.scrollTo({ y: 0, animated: false }); }} /> :
                 <>
                     {teacher && <Button mode="contained" buttonColor="#061454" disabled={busy}

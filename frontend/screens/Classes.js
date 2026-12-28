@@ -157,6 +157,9 @@ const Classes = ({ user, navigation, login, end, message }) => {
                     <Button mode="outlined" onPress={() => authorized(quizScope) ?
                         navigation.push("Quizzes", { course: item.id, subject: item.subject_id, title: item.title }) :
                         login(quizScope)}>{authorized(quizScope) ? "Bài kiểm tra" : "Xin quyền kiểm tra"}</Button>}
+                {item.active && item.editable && <Button mode="outlined" onPress={() => authorized("progress.read") ?
+                    navigation.push("Dashboard", { course: item.id, title: item.title }) : login("progress.read")}>
+                    {authorized("progress.read") ? "Tiến độ sinh viên" : "Xin quyền xem tiến độ"}</Button>}
                 {item.active && item.materials?.map((row, index) =>
                     <Pressable key={row.material_id} style={local.entry} accessibilityRole="button"
                         onPress={() => navigation.push("Materials", { id: row.material_id, course: item.id })}>

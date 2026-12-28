@@ -1,3 +1,4 @@
+import json
 import time
 from unittest.mock import patch
 
@@ -280,3 +281,18 @@ class QuizTests(Scenario, TransactionTestCase):
             counts.append([a, b, c, d, e])
         self.assertEqual(*counts)
 
+
+    def test_delta(self):
+        for size in (2, 20, 100):
+            data = self.begin(size)
+            for version, rows in enumerate((self.answers, self.answers[:1])):
+                if version:
+                    rows = [dict(rows[0], choice_id=None)]
+                data = dict(version=version, answers=rows)
+                with CaptureQueriesContext(connection) as sql:
+                    start = time.perf_counter()
+                    self.call(self.sv.patch, self.draft, data)
+                print("delta", size, len(rows), len(json.dumps(data, separators=(",", ":"))), len(sql),
+                      round(1000 * (time.perf_counter() - start), 2))
+            self.assertEqual(QuizAnswer.objects.filter(attempt_id=self.path.split("/")[2],
+                                                       choice__isnull=False).count(), size - 1)

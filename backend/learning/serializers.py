@@ -12,6 +12,7 @@ from PIL import Image
 from rest_framework import serializers
 from rest_framework.exceptions import APIException
 
+from .models import Feedback, StudySession
 from .models import Choice, Quiz, QuizAttempt, QuizQuestion, Topic
 from .models import Conversation, ForumPost, MaterialPost, Message
 from .models import Level, Material, OnlineClass, Subject, Topic, User
@@ -455,3 +456,34 @@ class ResultSerializer(serializers.ModelSerializer):
         data.update(topics=list(topics.values()), total=sum(t["total"] for t in topics.values()),
                     correct=sum(t["correct"] for t in topics.values()))
         return data
+
+
+class StudySerializer(serializers.ModelSerializer):
+    open_ref = serializers.RegexField(r"\A[A-Za-z0-9_-]{1,64}\Z", write_only=True)
+
+    class Meta:
+        model = StudySession
+        read_only_fields = ("id", "active_seconds", "ended_at", "last_sequence", "completed_at")
+        fields = read_only_fields + ("open_ref",)
+
+    def validate_open_ref(self, value):
+        if not isinstance(self.initial_data["open_ref"], str):
+            raise serializers.ValidationError("Mã mở không hợp lệ.")
+        return value
+
+
+class FeedbackSerializer(serializers.ModelSerializer):
+    send_ref = serializers.RegexField(r"\A[A-Za-z0-9_-]{1,64}\Z", write_only=True)
+    evaluation = serializers.CharField(max_length=4000)
+    suggestion = serializers.CharField(max_length=4000)
+
+    class Meta:
+        model = Feedback
+        fields = ("id", "evaluation", "suggestion", "created_at", "send_ref")
+        read_only_fields = ("id", "created_at")
+
+    def to_internal_value(self, data):
+        if (not isinstance(data, dict) or set(data) != {"evaluation", "suggestion", "send_ref"}
+                or not all(isinstance(value, str) for value in data.values())):
+            raise serializers.ValidationError({"detail": "Nhận xét không hợp lệ."})
+        return super().to_internal_value(data)

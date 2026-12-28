@@ -2,7 +2,7 @@ import { AuthRequest } from "expo-auth-session";
 import * as Crypto from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
 import { Linking } from "react-native";
-import Apis, { connected, quiz, discussion, endpoints, origin, web } from "./Apis";
+import Apis, { connected, study, quiz, discussion, endpoints, origin, web } from "./Apis";
 
 const clientId = web ? process.env.EXPO_PUBLIC_WEB_CLIENT_ID : process.env.EXPO_PUBLIC_ANDROID_CLIENT_ID;
 const callback = web ? "/app/callback/" : "/android/callback/";
@@ -26,6 +26,12 @@ export const authorize = async (permission, owner, label) => {
     if (!ready) throw new Error("Chưa có kết nối đăng nhập.");
     const previous = web ? localStorage.getItem(marker) : null;
     const scopes = ["profile.read"];
+    if (permission?.startsWith("study.")) {
+        scopes.push("material.read", "class.read");
+        if (permission === "study.write") scopes.push("study.read");
+    }
+    if (permission === "feedback.write") scopes.push("progress.read");
+    if (permission === "feedback.write" || permission === "progress.read") scopes.push("class.read", "material.read");
     if (permission?.startsWith("quiz.")) {
         scopes.push("class.read");
         if (permission === "quiz.write") scopes.push("quiz.read", "material.read");
@@ -251,7 +257,9 @@ export const libraryRequest = async (url, method = "get", data, params, options 
     const course = url.startsWith(endpoints.classes);
     const taking = url.startsWith("/attempts/") || url.endsWith("/attempts/") ||
         (course && method === "get" && session?.scopes.includes("quiz.attempt"));
-    const scope = quiz(url) ? (taking ? "quiz.attempt" : method === "get" ? "quiz.read" : "quiz.write") :
+    const scope = study(url) ? (url.endsWith("/feedback/") ? "feedback.write" : method !== "get" ?
+        "study.write" : url === "/users/dashboard/" ? "study.read" : "progress.read") :
+        quiz(url) ? (taking ? "quiz.attempt" : method === "get" ? "quiz.read" : "quiz.write") :
         url.endsWith("/enroll/") ? "class.enroll" :
         (discussion(url) ? "discussion." : course ? "class." : "material.") + (method === "get" ? "read" : "write");
     if (!session || sessionChanged()) throw new Error("Phiên đã đổi.", { cause: "reauth" });
