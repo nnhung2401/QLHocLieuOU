@@ -13,6 +13,7 @@ from django.utils.html import format_html
 from oauth2_provider.models import Application, AccessToken, Grant, RefreshToken
 
 from .material_files import cleanup
+from .models import Conversation, ForumPost, MaterialPost, Message
 from .models import ClassMaterial, Enrollment, Level, LoginLink, Material, OnlineClass, Subject, Topic, User
 from .oauth import has_active_app_session, lock_user, revoke_all
 
@@ -295,3 +296,55 @@ class EnrollmentAdmin(ClassMaterialAdmin):
     search_fields = ["course__title", "student__username"]
     ordering = ["-registered_at"]
     list_select_related = ["course", "student"]
+
+
+@admin.register(Conversation, site=admin_site)
+class ConversationAdmin(admin.ModelAdmin):
+    list_display = ["id", "course", "kind", "active"]
+    list_filter = ["kind", "active"]
+    list_display_links = None
+    ordering = ["-id"]
+    actions = ["hide"]
+    search_fields = ["=id"]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return obj is None and request.user.role == User.ADMIN and super().has_change_permission(request)
+
+    def has_view_permission(self, request, obj=None):
+        return obj is None and request.user.role == User.ADMIN and super().has_view_permission(request)
+
+    @admin.action(description="Đóng hoặc ẩn các mục đã chọn", permissions=["change"])
+    def hide(self, request, queryset):
+        queryset.update(active=False)
+
+
+@admin.register(Message, site=admin_site)
+class MessageAdmin(ConversationAdmin):
+    list_display = ["id", "room_id", "sent_at", "active"]
+    list_filter = ["active"]
+
+
+@admin.register(ForumPost, site=admin_site)
+class ForumPostAdmin(ConversationAdmin):
+    list_display = ["id", "course", "parent_id", "preview", "active"]
+    list_filter = ["active"]
+
+    @admin.display(description="Nội dung")
+    def preview(self, obj):
+        return obj.content if obj.active else "Đã thu hồi"
+
+
+@admin.register(MaterialPost, site=admin_site)
+class MaterialPostAdmin(ForumPostAdmin):
+    list_display = ["id", "material_id", "course_id", "kind", "visibility", "preview", "active"]
+    list_filter = ["kind", "visibility", "active"]
+
+    @admin.display(description="Nội dung")
+    def preview(self, obj):
+        return "Riêng tư" if obj.visibility == "PRIVATE" else super().preview(obj)

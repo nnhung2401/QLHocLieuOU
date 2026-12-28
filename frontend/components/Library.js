@@ -24,7 +24,7 @@ export const Choices = ({ label, items, value, choose, error }) => {
         {large && <Button mode="outlined" onPress={() => setExpanded(!expanded)}>
             {items.find(item => item.id === value)?.name || "Chọn " + label.toLowerCase()}</Button>}
         {(!large || expanded) && <>
-            {large && <TextInput label={"Tìm " + label.toLowerCase()} value={q}
+            {large && <TextInput label={"Tìm " + label.toLowerCase()} accessibilityLabel={"Tìm " + label.toLowerCase()} value={q}
                 onChangeText={text => { setQ(text); setLimit(8); }} />}
             <View style={local.row}>
                 {matches.slice(0, limit).map(item => <Pressable key={item.id} accessibilityRole="radio"
@@ -65,7 +65,7 @@ export const useLibrary = end => {
                 status === 400 ? Object.values(data).flat().map(v => typeof v === "string" ? v : "Kiểm tra lại dữ liệu.").join(" ") :
                 status === 403 ? "Bạn không có quyền này." :
                 status === 404 ? "Nội dung không còn khả dụng. Hãy tải lại danh sách." :
-                status === 409 ? [data.detail, ...data.classes].join(" ") :
+                status === 409 ? [data.detail, ...(data.classes || [])].join(" ") :
                 status === 412 || status === 428 ? data.detail + " Tải lại sẽ bỏ các thay đổi chưa lưu." :
                 status === 413 ? "Tệp vượt giới hạn tải lên." :
                 status >= 500 ? "Máy chủ gặp lỗi. Kiểm tra danh sách trước khi gửi lại." :

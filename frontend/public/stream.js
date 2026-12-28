@@ -6,10 +6,11 @@ async function segment(event) {
     if (!client) return new Response(null, { status: 403 });
     const channel = new MessageChannel();
     const answer = new Promise(resolve => {
-        const timer = setTimeout(() => resolve({ status: 504 }), 30000);
+        let timer = setTimeout(() => resolve({ status: 403 }), 2500);
         channel.port1.onmessage = message => {
             clearTimeout(timer);
-            resolve(message.data);
+            if (message.data.ready) timer = setTimeout(() => resolve({ status: 504 }), 30000);
+            else resolve(message.data);
         };
     });
     client.postMessage({ video: event.request.url, range: event.request.headers.get("Range") }, [channel.port2]);
@@ -23,7 +24,7 @@ async function segment(event) {
 
 self.addEventListener("fetch", event => {
     const url = new URL(event.request.url);
-    if (url.origin === self.location.origin && url.pathname.startsWith("/app/video/") && event.request.method === "GET")
+    if (url.origin === self.location.origin && /^\/app\/video\/[0-9a-f-]{36}$/i.test(url.pathname) && !url.search && event.request.method === "GET")
         event.respondWith(segment(event));
 });
 

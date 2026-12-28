@@ -28,7 +28,7 @@ const Profile = ({ navigation, user, update, login, end, permission, clear, mess
         setError("");
         setSaved(false);
         if (!authorized(scope)) return login(scope);
-        if (scope.startsWith("class.")) navigation.navigate("Classes");
+        if (scope.startsWith("class.") || scope.startsWith("discussion.")) navigation.navigate("Classes");
         else if (scope.startsWith("material.")) navigation.navigate("Materials");
         else if (scope === "password.change") navigation.navigate("ChangePassword");
         else {

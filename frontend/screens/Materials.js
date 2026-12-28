@@ -54,20 +54,27 @@ const Materials = ({ route, user, navigation, login, end, message }) => {
         return () => download.current?.abort();
     }, [route.params]);
 
+    const courseOptions = data => data.results.filter(c => c.active && (c.editable || c.status === "ACTIVE"))
+        .map(c => ({ id: c.id, name: c.title }));
+
     const showFilters = () => run(async () => {
         if (catalog) return setCatalog(null);
         const values = await loadCatalog(filters.subject_id);
         const courses = [];
         if (authorized("class.read")) {
-            let page = 1;
-            let data;
-            do {
-                ({ data } = await libraryRequest(endpoints.classes, "get", null, { mine: 1, page: page++ }));
-                courses.push(...data.results.filter(c => c.active && (c.editable || c.status === "ACTIVE"))
-                    .map(c => ({ id: c.id, name: c.title })));
-            } while (data.next);
+            const { data } = await libraryRequest(endpoints.classes, "get", null, { mine: 1 });
+            values.next = data.next;
+            values.page = 1;
+            courses.push(...courseOptions(data));
         }
         setCatalog({ ...values, courses });
+    });
+
+    const loadMore = () => run(async () => {
+        const page = catalog.page + 1;
+        const { data } = await libraryRequest(endpoints.classes, "get", null, { mine: 1, page });
+        const more = courseOptions(data);
+        setCatalog({ ...catalog, page, next: data.next, courses: [...catalog.courses, ...more] });
     });
 
     const subject = id => run(async () => {
@@ -114,6 +121,10 @@ const Materials = ({ route, user, navigation, login, end, message }) => {
                     <Text style={local.text}>{types[item.type]} · {access[item.access]}</Text>
                     {item.source === "OU" && <Text style={local.text}>Thông tin thư mục · {item.record_id} ·
                         {[item.author, item.year_as_listed, item.collection, item.subject_as_listed].filter(Boolean).join(" · ")}</Text>}
+                    {!!(course || item.access === "OPEN") &&
+                        <Button mode="outlined" onPress={() => authorized("discussion.read") ?
+                            navigation.push("Discussion", { course, material: item }) : login("discussion.read")}>
+                            {authorized("discussion.read") ? "Trao đổi học liệu" : "Xin quyền đọc trao đổi"}</Button>}
                     {!!item.description && <Text style={local.text}>{item.description}</Text>}
                     {item.has_cover ? <Button onPress={() => open(true)}>Xem bìa</Button> : <Text>Chưa có ảnh bìa</Text>}
                     {video ? <Video url={path(item.id) + "content/"} course={course} /> :
@@ -153,14 +164,15 @@ const Materials = ({ route, user, navigation, login, end, message }) => {
                                 choose={level_id => filter({ level_id })} />
                             <Choices label="Nguồn" items={[{ id: "OU", name: "Thư mục OU" }, { id: "DEMO", name: "Demo" }]}
                                 value={filters.source} choose={source => filter({ source })} />
+                            {catalog.next && <Button onPress={loadMore}>Tải thêm lớp</Button>}
                             {authorized("class.read") ? <Choices label="Lớp" items={catalog.courses} value={filters.course_id}
-                                choose={course_id => filter({ course_id })} /> :
+                                choose={course_id => { setChoice(null); filter({ course_id }); }} /> :
                                 <Button onPress={() => login("class.read")}>Cấp quyền xem lớp</Button>}
                         </>}
                     </>}
                     {list.page?.results.map(row => <View key={row.id} style={local.entry}>
                         <Pressable accessibilityRole="button" onPress={() => {
-                            if (!filters.course_id && row.courses.length && (!row.editable || !mine)) setChoice(row.id);
+                            if (row.access !== "OPEN" && !filters.course_id && row.courses.length && (!row.editable || !mine)) setChoice(row.id);
                             else detail(row.id, filters.course_id);
                         }}>
                             <Text style={local.label}>{row.title}</Text>
@@ -168,7 +180,6 @@ const Materials = ({ route, user, navigation, login, end, message }) => {
                                 row.has_cover ? "Có bìa" : "Chưa có bìa"].filter(Boolean).join(" · ")}</Text>
                         </Pressable>
                         {choice === row.id && <>
-                            {row.access === "OPEN" && <Button onPress={() => detail(row.id)}>Xem ngoài lớp</Button>}
                             {row.courses.map(c => <Button key={c.id} onPress={() => detail(row.id, c.id)}>{c.title}</Button>)}
                         </>}
                     </View>)}

@@ -5,6 +5,7 @@ import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { web } from "./configs/Apis";
 import * as Auth from "./configs/Auth";
 import Startup from "./components/Startup";
+import Discussion from "./screens/Discussion";
 import Classes from "./screens/Classes";
 import Materials from "./screens/Materials";
 import Login from "./screens/User/Login";
@@ -134,6 +135,7 @@ const App = () => {
                 window.removeEventListener("focus", check);
             };
         }
+        Auth.cleanDownloads().catch(() => setMessage("Chưa dọn được tệp tạm trên thiết bị."));
         const links = Linking.addEventListener("url", ({ url }) => {
             if (Auth.callbackUrl(url)) start(url);
         });
@@ -156,6 +158,9 @@ const App = () => {
                     <Stack.Screen name="Profile" options={{ title: "Hồ sơ | Học liệu số" }}>
                         {props => <Profile {...props} user={user} update={setUser} login={login} end={end}
                             permission={permission} clear={() => setPermission(null)} message={message} busy={busy} />}
+                    </Stack.Screen>
+                    <Stack.Screen name="Discussion" options={{ title: "Trao đổi | Học liệu số" }}>
+                        {props => <Discussion {...props} user={user} login={login} end={end} />}
                     </Stack.Screen>
                     <Stack.Screen name="Classes" options={{ title: "Lớp học | Học liệu số" }}>
                         {props => <Classes {...props} user={user} login={login} end={end} message={message} />}

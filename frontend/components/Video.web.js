@@ -17,6 +17,7 @@ const Video = ({ url, course }) => {
         const receive = async event => {
             if (event.data?.video !== address || !event.ports[0]) return;
             const port = event.ports[0];
+            port.postMessage({ ready: true });
             const match = /^bytes=(\d+)-(\d*)$/.exec(event.data.range || "bytes=0-");
             if (!match) return port.postMessage({ status: 416 });
             const start = Number(match[1]);

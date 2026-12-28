@@ -12,6 +12,7 @@ from PIL import Image
 from rest_framework import serializers
 from rest_framework.exceptions import APIException
 
+from .models import Conversation, ForumPost, MaterialPost, Message
 from .models import Level, Material, OnlineClass, Subject, Topic, User
 
 
@@ -300,3 +301,49 @@ class RouteItemSerializer(serializers.Serializer):
                 or type(data["required"]) is not bool or type(data["material_id"]) is not int):
             raise serializers.ValidationError("Mỗi mục cần mã số và cờ bắt buộc.")
         return super().to_internal_value(data)
+
+
+class ConversationSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Conversation
+        fields = ["id", "kind", "title", "created_at"]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if instance.kind == "DIRECT":
+            other = next(u for u in instance.members.all() if u != self.context["request"].user)
+            data["title"] = other.get_full_name() or other.username
+        return data
+
+
+class DiscussionSerializer(serializers.ModelSerializer):
+    def to_representation(self, instance):
+        if not instance.active:
+            return {"id": instance.pk, "active": False}
+        data = super().to_representation(instance)
+        user = instance.sender if isinstance(instance, Message) else instance.author
+        data["mine"] = self.context["request"].user == user
+        data["author"] = user.get_full_name() or user.username
+        data["role"] = user.get_role_display()
+        return data
+
+
+class MessageSerializer(DiscussionSerializer):
+    send_ref = serializers.RegexField(r"^[A-Za-z0-9_-]{1,64}$", write_only=True)
+
+    class Meta:
+        model = Message
+        fields = ["id", "content", "sent_at", "send_ref", "active"]
+
+
+class ForumSerializer(DiscussionSerializer):
+    class Meta:
+        model = ForumPost
+        fields = ["id", "parent_id", "title", "content", "created_at", "active"]
+
+
+class PostSerializer(DiscussionSerializer):
+    class Meta:
+        model = MaterialPost
+        fields = ["id", "course_id", "parent_id", "kind", "anchor", "content", "visibility", "created_at", "active"]
+        extra_kwargs = {"visibility": {"required": False}}

@@ -126,6 +126,8 @@ OAUTH2_PROVIDER = {
     "REFRESH_TOKEN_REUSE_PROTECTION": True,
     "REFRESH_TOKEN_GRACE_PERIOD_SECONDS": 0,
     "SCOPES": {
+        "discussion.read": "Đọc trao đổi và ghi chú được phép",
+        "discussion.write": "Viết và quản lý trao đổi của mình",
         "class.read": "Xem lớp học",
         "class.write": "Quản lý lớp và lộ trình của tôi",
         "class.enroll": "Ghi danh lớp học",

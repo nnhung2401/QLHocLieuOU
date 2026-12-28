@@ -4,6 +4,7 @@ from django.db import DatabaseError, transaction
 
 from django.db.models import F, OuterRef, Prefetch, Q, Subquery
 from django.http import Http404
+from django.shortcuts import get_object_or_404
 from rest_framework import mixins
 from rest_framework.pagination import PageNumberPagination
 from oauth2_provider.contrib.rest_framework import OAuth2Authentication
@@ -13,9 +14,11 @@ from rest_framework.exceptions import APIException, NotAuthenticated, Permission
 from rest_framework.response import Response
 
 from .material_files import cleanup, private_response
+from .models import Conversation, ForumPost, MaterialPost, Message
 from .models import ClassMaterial, Enrollment, Level, Material, OnlineClass, Subject, Topic, User
 from .oauth import revoke_all
-from .permissions import ClassPermission, MaterialPermission, Owner
+from .permissions import DiscussionPermission, ClassPermission, MaterialPermission, Owner
+from .serializers import ConversationSerializer, ForumSerializer, MessageSerializer, PostSerializer
 from .serializers import ClassSerializer, ClassWriteSerializer, RouteItemSerializer
 from .serializers import CatalogSerializer, MaterialSerializer, MaterialWriteSerializer
 from .serializers import PasswordSerializer, ProfileSerializer, UserSerializer, discard_upload, remove_previous, upload_avatar
@@ -142,7 +145,7 @@ class MaterialPagination(PageNumberPagination):
     page_size = 20
 
 
-class LibraryViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
+class AtomicViewSet(viewsets.GenericViewSet):
     lookup_value_regex = "[1-9][0-9]{0,17}"
 
     def dispatch(self, request, *args, **kwargs):
@@ -158,6 +161,8 @@ class LibraryViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
             cleanup(getattr(getattr(self, "saved_object", None), "new_files", []))
             raise
 
+
+class LibraryViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, AtomicViewSet):
     def download(self, file):
         if not file:
             raise Http404
@@ -416,3 +421,273 @@ class ClassViewSet(LibraryViewSet):
         response = Response(items)
         response["ETag"] = route_version(course, ordered)
         return response
+
+
+class DiscussionViewSet(AtomicViewSet):
+    authentication_classes = [OAuth2Authentication]
+    permission_classes = [DiscussionPermission]
+    parser_classes = [parsers.JSONParser]
+    renderer_classes = [renderers.JSONRenderer]
+    pagination_class = MaterialPagination
+    required_alternate_scopes = {
+        "GET": [["discussion.read"]], "POST": [["discussion.write"]],
+        "PATCH": [["discussion.write"]], "DELETE": [["discussion.write"]]
+    }
+
+    def page(self, rows, serializer):
+        data = serializer(self.paginate_queryset(rows), many=True, context=self.get_serializer_context())
+        return self.get_paginated_response(data.data)
+
+    def result(self, serializer, obj, status=201):
+        return Response(serializer(obj, context=self.get_serializer_context()).data, status=status)
+
+    def body(self, *names):
+        data = self.request.data
+        if not isinstance(data, dict) or not data or set(data) - set(names):
+            raise ValidationError("Thiếu hoặc thừa trường.")
+        for key, value in data.items():
+            if key.endswith("_id"):
+                if type(value) is not int or not 0 < value < 10**18:
+                    raise ValidationError("Mã không hợp lệ.")
+            elif key != "enrollment_ids" and (not isinstance(value, str) or not value.strip()):
+                raise ValidationError("Nội dung phải là văn bản không trống.")
+        return data
+
+    def course(self, pk):
+        query = OnlineClass.objects.filter(active=True)
+        if self.request.method != "GET":
+            query = query.select_for_update()
+        user = self.request.user
+        if user.role == User.LECTURER:
+            query = query.filter(teacher=user)
+        else:
+            query = query.filter(enrollment__student=user, enrollment__status="ACTIVE")
+        return get_object_or_404(query, pk=pk)
+
+    @action(detail=False, methods=["get", "post"], url_path="classes/(?P<pk>[1-9][0-9]{0,17})/conversations")
+    def conversations(self, request, pk):
+        course = self.course(pk)
+        students = Enrollment.objects.filter(course=course, status="ACTIVE", student__is_active=True,
+                                             student__role=User.STUDENT).select_related("student")
+        rooms = Conversation.objects.filter(course=course, active=True, members=request.user)
+        if request.method == "GET":
+            filters(request.query_params, ["members", "page"])
+            if "members" in request.query_params:
+                if request.user != course.teacher or request.query_params["members"] != "1":
+                    raise PermissionDenied()
+                return self.get_paginated_response([
+                    {"id": e.pk, "name": e.student.get_full_name() or e.student.username}
+                    for e in self.paginate_queryset(students.order_by("id"))])
+            return self.page(rooms.prefetch_related("members").order_by("-id"), ConversationSerializer)
+
+        teacher = course.teacher
+        if not teacher.is_active or teacher.role != User.LECTURER:
+            raise PermissionDenied()
+        if isinstance(request.data, dict) and request.data.get("kind") == "DIRECT":
+            if request.user == teacher:
+                data = self.body("kind", "enrollment_id")
+                student = get_object_or_404(students, pk=data.get("enrollment_id")).student
+            else:
+                self.body("kind")
+                student = request.user
+            room = rooms.filter(kind="DIRECT").filter(members=student if request.user == teacher else teacher).first()
+            if room:
+                return self.result(ConversationSerializer, room, 200)
+            room = Conversation.objects.create(course=course, kind="DIRECT")
+            room.members.add(teacher, student)
+        else:
+            if request.user != teacher:
+                raise PermissionDenied()
+            data = self.body("kind", "title", "enrollment_ids")
+            ids = data.get("enrollment_ids")
+            title = data.get("title", "").strip()
+            if data.get("kind") != "GROUP" or not title or len(title) > 150 or not isinstance(ids, list) or not ids:
+                raise ValidationError("Nhập tên nhóm và chọn sinh viên.")
+            if any(type(i) is not int or not 0 < i < 10**18 for i in ids):
+                raise ValidationError("Mã ghi danh không hợp lệ.")
+            members = list(students.filter(pk__in=ids).values_list("student_id", flat=True))
+            if len(members) != len(ids) or course.conversation_set.filter(title=title, kind="GROUP").exists():
+                raise ValidationError("Kiểm tra tên nhóm và thành viên.")
+            room = Conversation.objects.create(course=course, title=title, kind="GROUP")
+            room.members.add(teacher, *members)
+        return self.result(ConversationSerializer, room)
+
+    def room(self, pk):
+        room = get_object_or_404(Conversation, members=self.request.user, pk=pk, active=True)
+        self.course(room.course_id)
+        if self.request.method != "GET":
+            return get_object_or_404(Conversation.objects.select_for_update(), pk=pk, active=True)
+        return room
+
+    @action(detail=False, methods=["get", "post"], url_path="conversations/(?P<pk>[1-9][0-9]{0,17})/messages")
+    def messages(self, request, pk):
+        room = self.room(pk)
+        if request.method == "GET":
+            params = request.query_params
+            filters(params, ["after_id", "before_id", "page"])
+            rows = room.message_set.select_related("sender")
+            if "after_id" in params:
+                if "before_id" in params:
+                    raise ValidationError("Chỉ nhận một hướng tải.")
+                rows = rows.filter(id__gt=params["after_id"]).order_by("id")
+            else:
+                if "before_id" in params:
+                    rows = rows.filter(id__lt=params["before_id"])
+                rows = rows.order_by("-id")
+            return self.page(rows, MessageSerializer)
+        serializer = MessageSerializer(data=self.body("content", "send_ref"))
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        message, created = Message.objects.get_or_create(room=room, sender=request.user, send_ref=data["send_ref"],
+                                                         defaults={"content": data["content"]})
+        if message.content != data["content"] or not message.active:
+            return Response({"detail": "Mã gửi đã được sử dụng."}, status=409)
+        return self.result(MessageSerializer, message, 201 if created else 200)
+
+    @action(detail=False, methods=["delete"], url_path="messages/(?P<pk>[1-9][0-9]{0,17})")
+    def remove_message(self, request, pk):
+        row = get_object_or_404(Message, pk=pk, sender=request.user, active=True)
+        self.room(row.room_id)
+        row.active = False
+        row.save(update_fields=["active"])
+        return Response(status=204)
+
+    @action(detail=False, methods=["get", "post"], url_path="classes/(?P<pk>[1-9][0-9]{0,17})/forum")
+    def forum(self, request, pk):
+        course = self.course(pk)
+        rows = ForumPost.objects.filter(course=course)
+        if request.method == "GET":
+            filters(request.query_params, ["parent_id", "page"])
+            parent = request.query_params.get("parent_id")
+            if parent:
+                get_object_or_404(rows, pk=parent, parent=None)
+            return self.page(rows.filter(parent_id=parent).select_related("author").order_by("-id"), ForumSerializer)
+        data = self.body("parent_id", "content", "title")
+        parent = None
+        if "parent_id" in data:
+            parent = get_object_or_404(rows.select_for_update(), pk=data["parent_id"], active=True, parent=None)
+            if "title" in data:
+                raise ValidationError("Phản hồi không có tiêu đề.")
+        elif "title" not in data:
+            raise ValidationError("Nhập tiêu đề.")
+        serializer = ForumSerializer(data=data)
+        serializer.is_valid(raise_exception=True)
+        obj = serializer.save(course=course, author=request.user, parent=parent)
+        return self.result(ForumSerializer, obj)
+
+    @action(detail=False, methods=["patch", "delete"], url_path="forum/(?P<pk>[1-9][0-9]{0,17})")
+    def edit_forum(self, request, pk):
+        row = get_object_or_404(ForumPost, pk=pk, author=request.user, active=True)
+        self.course(row.course_id)
+        row = get_object_or_404(ForumPost.objects.select_for_update(), pk=pk, active=True)
+        if request.method == "DELETE":
+            row.active = False
+            row.save(update_fields=["active"])
+            return Response(status=204)
+        data = self.body("content") if row.parent_id else self.body("content", "title")
+        serializer = ForumSerializer(row, data=data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        return self.result(ForumSerializer, serializer.save(), 200)
+
+    def material(self, pk, course_id):
+        rows = Material.objects.filter(active=True)
+        if course_id:
+            course = self.course(course_id)
+            links = ClassMaterial.objects.filter(course=course, active=True)
+            rows = rows.filter(pk__in=links.values("material_id"))
+        else:
+            rows = rows.filter(access="OPEN")
+        if self.request.method != "GET":
+            rows = rows.select_for_update()
+        return get_object_or_404(rows, pk=pk)
+
+    def check_anchor(self, material, anchor):
+        if material.type == "VIDEO":
+            valid = anchor.isdecimal() and len(anchor) <= 9
+        elif material.external_url:
+            valid = bool(anchor.strip())
+        else:
+            valid = anchor.isdecimal() and len(anchor) <= 9 and int(anchor) > 0
+        if not valid:
+            raise ValidationError("Kiểm tra trang từ 1, giây từ 0 hoặc nhãn mục của liên kết.")
+
+    @action(detail=False, methods=["get", "post"], url_path="materials/(?P<pk>[1-9][0-9]{0,17})/posts")
+    def posts(self, request, pk):
+        if request.method == "GET":
+            params = request.query_params
+            filters(params, ["course_id", "parent_id", "kind", "page"])
+            course_id = params.get("course_id")
+            material = self.material(pk, course_id)
+            rows = MaterialPost.objects.filter(material=material, course_id=course_id)
+            rows = rows.filter(Q(author=request.user) | Q(visibility="CLASS" if course_id else "MATERIAL"))
+            if "parent_id" in params:
+                parent = get_object_or_404(rows, pk=params["parent_id"], kind="QUESTION")
+                rows = rows.filter(parent=parent)
+            else:
+                kind = params.get("kind", "COMMENT")
+                if kind not in ("NOTE", "QUESTION", "COMMENT"):
+                    raise ValidationError("Loại bài không hợp lệ.")
+                rows = rows.filter(kind=kind, parent=None)
+                if kind != "QUESTION":
+                    rows = rows.filter(active=True)
+            return self.page(rows.select_related("author").order_by("-id"), PostSerializer)
+
+        data = self.body("kind", "content", "course_id", "anchor", "parent_id", "visibility")
+        course_id = data.get("course_id")
+        material = self.material(pk, course_id)
+        serializer = PostSerializer(data=data)
+        serializer.is_valid(raise_exception=True)
+        kind = data.get("kind")
+        parent = None
+        visibility = "CLASS" if course_id else "MATERIAL"
+        anchor = data.get("anchor", "").strip()
+        if kind == "ANSWER":
+            if request.user.role != User.LECTURER or not course_id and material.owner_id != request.user.pk:
+                raise PermissionDenied()
+            parent = get_object_or_404(MaterialPost.objects.select_for_update(), pk=data.get("parent_id"),
+                                       material=material, course_id=course_id, kind="QUESTION", active=True)
+            if "anchor" in data:
+                raise ValidationError("Câu trả lời dùng mốc câu hỏi.")
+            anchor = parent.anchor
+        elif "parent_id" in data:
+            raise ValidationError("Chỉ câu trả lời có bài cha.")
+        elif kind in ("NOTE", "QUESTION"):
+            if request.user.role != User.STUDENT:
+                raise PermissionDenied()
+            self.check_anchor(material, anchor)
+            if kind == "NOTE":
+                visibility = "PRIVATE"
+        elif anchor:
+            self.check_anchor(material, anchor)
+        if data.get("visibility", visibility) != visibility:
+            raise ValidationError("Phạm vi không phù hợp.")
+        obj = serializer.save(author=request.user, material=material, course_id=course_id, parent=parent,
+                              anchor=anchor, visibility=visibility)
+        return self.result(PostSerializer, obj)
+
+    @action(detail=False, methods=["patch", "delete"], url_path="posts/(?P<pk>[1-9][0-9]{0,17})")
+    def edit_post(self, request, pk):
+        row = get_object_or_404(MaterialPost, pk=pk, author=request.user, active=True)
+        data = {} if request.method == "DELETE" else self.body("content", "anchor", "visibility", "course_id")
+        if "course_id" in data:
+            self.material(row.material_id, None)
+        course_id = data.get("course_id", row.course_id)
+        if "course_id" in data and (row.course_id or row.kind != "NOTE" or data.get("visibility") != "CLASS"):
+            raise ValidationError("Không được chuyển lớp.")
+        material = self.material(row.material_id, course_id)
+        row = get_object_or_404(MaterialPost.objects.select_for_update(), pk=pk, active=True,
+                                author=request.user, course_id=row.course_id)
+        if request.method == "DELETE":
+            row.active = False
+            row.save(update_fields=["active"])
+            return Response(status=204)
+        if "visibility" in data and (row.kind != "NOTE" or data["visibility"] not in ("PRIVATE", "CLASS")
+                                     or not course_id):
+            raise ValidationError("Chỉ chia sẻ ghi chú trong lớp hợp lệ.")
+        if "anchor" in data:
+            if row.kind == "ANSWER" or row.kind == "QUESTION" and row.materialpost_set.exists():
+                raise ValidationError("Không đổi mốc đã có trả lời.")
+            self.check_anchor(material, data["anchor"].strip())
+        serializer = PostSerializer(row, data=data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        return self.result(PostSerializer, serializer.save(course_id=course_id), 200)

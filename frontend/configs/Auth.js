@@ -2,7 +2,7 @@ import { AuthRequest } from "expo-auth-session";
 import * as Crypto from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
 import { Linking } from "react-native";
-import Apis, { connected, endpoints, origin, web } from "./Apis";
+import Apis, { connected, discussion, endpoints, origin, web } from "./Apis";
 
 const clientId = web ? process.env.EXPO_PUBLIC_WEB_CLIENT_ID : process.env.EXPO_PUBLIC_ANDROID_CLIENT_ID;
 const callback = web ? "/app/callback/" : "/android/callback/";
@@ -26,6 +26,10 @@ export const authorize = async (permission, owner, label) => {
     if (!ready) throw new Error("Chưa có kết nối đăng nhập.");
     const previous = web ? localStorage.getItem(marker) : null;
     const scopes = ["profile.read"];
+    if (permission?.startsWith("discussion.")) {
+        scopes.push("class.read", "material.read");
+        if (permission === "discussion.write") scopes.push("discussion.read");
+    }
     if (permission?.startsWith("class.")) {
         scopes.push("material.read");
         if (permission !== "class.read") scopes.push("class.read");
@@ -242,7 +246,7 @@ export const saveChanges = async (permission, data) => {
 export const libraryRequest = async (url, method = "get", data, params, options = {}) => {
     const course = url.startsWith(endpoints.classes);
     const scope = url.endsWith("/enroll/") ? "class.enroll" :
-        (course ? "class." : "material.") + (method === "get" ? "read" : "write");
+        (discussion(url) ? "discussion." : course ? "class." : "material.") + (method === "get" ? "read" : "write");
     if (!session || sessionChanged()) throw new Error("Phiên đã đổi.", { cause: "reauth" });
     if (!web && (!authorized(scope) || refreshing)) await renew();
     if (!authorized(scope)) throw new Error("Hết quyền.", { cause: "scope" });
@@ -264,6 +268,14 @@ export const libraryRequest = async (url, method = "get", data, params, options 
     }
     if (current !== session || sessionChanged()) throw new Error("Phiên đã đổi.", { cause: "reauth" });
     return result;
+};
+
+export const cleanDownloads = async () => {
+    const files = require("expo-file-system/legacy");
+    for (const name of await files.readDirectoryAsync(files.cacheDirectory)) {
+        if (/^qlhs-[0-9a-f-]{36}$/i.test(name))
+            await files.deleteAsync(files.cacheDirectory + name, { idempotent: true });
+    }
 };
 
 export const openPrivate = async (url, course, signal) => {

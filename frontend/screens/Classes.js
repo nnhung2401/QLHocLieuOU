@@ -148,6 +148,10 @@ const Classes = ({ user, navigation, login, end, message }) => {
                     !item.status && <Button mode="contained" buttonColor="#061454" onPress={() =>
                         authorized("class.enroll") ? setConfirm("enroll") : login("class.enroll")}>
                         {authorized("class.enroll") ? "Ghi danh" : "Xin quyền ghi danh"}</Button>}
+                {item.active && (item.editable || item.status === "ACTIVE") &&
+                    <Button mode="outlined" onPress={() => authorized("discussion.read") ?
+                        navigation.push("Discussion", { course: item.id, title: item.title }) : login("discussion.read")}>
+                        {authorized("discussion.read") ? "Trao đổi trong lớp" : "Xin quyền đọc trao đổi"}</Button>}
                 {item.active && item.materials?.map((row, index) =>
                     <Pressable key={row.material_id} style={local.entry} accessibilityRole="button"
                         onPress={() => navigation.push("Materials", { id: row.material_id, course: item.id })}>

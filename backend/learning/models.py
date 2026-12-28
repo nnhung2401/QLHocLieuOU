@@ -336,3 +336,58 @@ class Enrollment(models.Model):
             models.UniqueConstraint(fields=["student", "course"], name="unique_enrollment"),
             models.CheckConstraint(condition=Q(status__in=["ACTIVE", "PENDING"]), name="enrollment_status"),
         ]
+
+
+class Conversation(models.Model):
+    course = models.ForeignKey(OnlineClass, on_delete=models.PROTECT)
+    members = models.ManyToManyField(User)
+    kind = models.CharField(max_length=6, choices={"DIRECT": "Trực tiếp", "GROUP": "Nhóm"})
+    title = models.CharField(max_length=150, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    active = models.BooleanField(default=True)
+
+
+class Message(models.Model):
+    room = models.ForeignKey(Conversation, on_delete=models.PROTECT)
+    sender = models.ForeignKey(User, on_delete=models.PROTECT)
+    content = models.TextField(max_length=2000)
+    sent_at = models.DateTimeField(auto_now_add=True)
+    send_ref = models.CharField(max_length=64)
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["room", "sender", "send_ref"], name="unique_room_send")]
+        indexes = [models.Index(fields=["room", "id"], name="room_history")]
+
+
+class ForumPost(models.Model):
+    course = models.ForeignKey(OnlineClass, on_delete=models.PROTECT)
+    author = models.ForeignKey(User, on_delete=models.PROTECT)
+    parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT)
+    title = models.CharField(max_length=180, blank=True)
+    content = models.TextField(max_length=4000)
+    created_at = models.DateTimeField(auto_now_add=True)
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["course", "parent", "id"], name="forum_thread")]
+
+
+class MaterialPost(models.Model):
+    material = models.ForeignKey(Material, on_delete=models.PROTECT)
+    course = models.ForeignKey(OnlineClass, null=True, blank=True, on_delete=models.PROTECT)
+    author = models.ForeignKey(User, on_delete=models.PROTECT)
+    parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT)
+    kind = models.CharField(max_length=8, choices={
+        "NOTE": "Ghi chú", "COMMENT": "Bình luận", "QUESTION": "Câu hỏi", "ANSWER": "Trả lời"
+    })
+    anchor = models.CharField(max_length=100, blank=True)
+    visibility = models.CharField(max_length=8, choices={
+        "PRIVATE": "Riêng tư", "CLASS": "Trong lớp", "MATERIAL": "Theo học liệu"
+    })
+    content = models.TextField(max_length=4000)
+    created_at = models.DateTimeField(auto_now_add=True)
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["material", "course", "parent", "id"], name="post_thread")]

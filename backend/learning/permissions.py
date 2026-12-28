@@ -35,10 +35,15 @@ class Owner(TokenMatchesOASRequirements):
         return valid(root, current, web)
 
 
-class MaterialPermission(Owner):
+class DiscussionPermission(Owner):
     def has_permission(self, request, view):
         if "access_token" in request.query_params or not request.headers.get("Authorization", "").lower().startswith("bearer "):
             return False
+        return super().has_permission(request, view) and request.user.role in (User.STUDENT, User.LECTURER)
+
+
+class MaterialPermission(DiscussionPermission):
+    def has_permission(self, request, view):
         return super().has_permission(request, view) and (
             request.method == "GET" or request.user.role == User.LECTURER)
 
