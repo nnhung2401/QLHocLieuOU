@@ -303,6 +303,61 @@ class MaterialViewSet(LibraryViewSet):
     def cover(self, request, pk=None):
         return self.download(self.get_object().cover)
 
+    @action(detail=True, methods=["get"])
+    def related(self, request, pk=None):
+        if request.user.role != User.STUDENT:
+            raise PermissionDenied()
+        source = self.get_object()
+        if not source.topic_id or not source.topic.active or not source.topic.subject.active:
+            response = Response([])
+            response["Cache-Control"] = "private, no-store"
+            return response
+        allowed_links = ClassMaterial.objects.filter(
+            active=True,
+            course__active=True,
+            course__enrollment__student=request.user,
+            course__enrollment__status="ACTIVE",
+        )
+        candidates = (
+            Material.objects.filter(
+                active=True,
+                topic__isnull=False,
+                topic__active=True,
+                topic__subject__active=True,
+            )
+            .exclude(pk=source.pk)
+            .filter(Q(access="OPEN") | Q(pk__in=allowed_links.values("material_id")))
+        )
+        # Nhóm 1: cùng chủ đề, ID giảm dần, tối đa 5.
+        group1 = list(
+            candidates.filter(topic_id=source.topic_id)
+            .select_related("topic__subject", "level")
+            .distinct()
+            .order_by("-id")[:5]
+        )
+        # Nhóm 2: nếu chưa đủ 5, bù cùng môn khác chủ đề, ID giảm dần.
+        remaining = 5 - len(group1)
+        group2 = []
+        if remaining > 0:
+            picked_ids = [m.pk for m in group1]
+            group2 = list(
+                candidates.filter(topic__subject_id=source.topic.subject_id)
+                .exclude(topic_id=source.topic_id)
+                .exclude(pk__in=picked_ids)
+                .select_related("topic__subject", "level")
+                .distinct()
+                .order_by("-id")[:remaining]
+            )
+        items = group1 + group2
+        if items:
+            prefetch_related_objects(
+                items,
+                Prefetch("classmaterial_set", queryset=allowed_links.select_related("course"), to_attr="visible_links"),
+            )
+        response = Response(MaterialSerializer(items, many=True, context={"request": request}).data)
+        response["Cache-Control"] = "private, no-store"
+        return response
+
 
 def route_version(course, links):
     state = [(link.material_id, link.position, link.required) for link in links if link.active]
