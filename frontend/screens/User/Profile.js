@@ -28,7 +28,7 @@ const Profile = ({ navigation, user, update, login, end, permission, clear, mess
         setError("");
         setSaved(false);
         if (!authorized(scope)) return login(scope);
-        if (scope.startsWith("study.")) navigation.navigate("Dashboard");
+        if (scope.startsWith("study.") || scope.startsWith("plan.") || scope.startsWith("notification.")) navigation.navigate("Dashboard");
         else if (scope.startsWith("payment.") || scope === "progress.read" || scope === "feedback.write" || scope.startsWith("quiz.") || scope.startsWith("class.") || scope.startsWith("discussion.")) navigation.navigate("Classes");
         else if (scope.startsWith("material.")) navigation.navigate("Materials");
         else if (scope === "password.change") navigation.navigate("ChangePassword");
@@ -45,7 +45,8 @@ const Profile = ({ navigation, user, update, login, end, permission, clear, mess
             if (!target || !authorized(scope)) open(scope);
             else if (target.material || target.filters)
                 navigation.navigate("Materials", { ...target, id: target.material, scope });
-            else if (scope === "study.write") navigation.navigate("Dashboard", { enrollment: target.enrollment });
+            else if (target.dashboard || scope === "study.write" || scope.startsWith("plan.") || scope.startsWith("notification."))
+                navigation.navigate("Dashboard", { enrollment: target.enrollment });
             else navigation.navigate("Classes", { ...target, scope });
         }
     }, [permission]);

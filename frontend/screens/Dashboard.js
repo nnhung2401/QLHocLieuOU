@@ -11,6 +11,7 @@ import styles from "../styles/Styles";
 
 const duration = seconds => Math.floor(seconds / 3600) + " giờ " + Math.floor(seconds % 3600 / 60) +
     " phút " + seconds % 60 + " giây";
+const badgeText = count => count > 99 ? "99+" : String(count);
 
 const Summary = ({ row }) => <>
     {row.active ? <>
@@ -32,10 +33,94 @@ const Dashboard = ({ route, navigation, login, end }) => {
     const [evaluation, evaluate] = useState("");
     const [suggestion, suggest] = useState("");
     const [notice, inform] = useState("");
+    const [planData, setPlanData] = useState({ loaded: false, plan: null, loading: false, error: "" });
+    const [notifData, setNotifData] = useState({
+        loaded: false, page: 1, count: 0, unread: 0, next: null, previous: null,
+        results: [], loading: false, error: "", busyId: null,
+    });
     const pending = useRef(null);
+    const planSeq = useRef(0);
+    const notifSeq = useRef(0);
     const { run, busy, error, setError, scroll } = useLibrary(end);
     const focused = useIsFocused();
     const list = useList("/classes/" + course + "/students/", { page: number }, !!course && !row && focused);
+
+    const loadPlan = async () => {
+        if (course || !authorized("plan.read")) return null;
+        const seq = ++planSeq.current;
+        setPlanData(prev => ({ ...prev, loading: true, error: "" }));
+        try {
+            const { data } = await libraryRequest("/plans/current/");
+            if (seq !== planSeq.current) return null;
+            setPlanData({ loaded: true, plan: data.plan, loading: false, error: "" });
+            return data.plan;
+        } catch (e) {
+            if (seq !== planSeq.current) return null;
+            if (e.cause === "reauth" || e.response?.status === 401) {
+                end();
+                return null;
+            }
+            setPlanData(prev => ({ ...prev, loaded: true, loading: false, error: "Chưa tải được lộ trình học tập." }));
+            return null;
+        }
+    };
+
+    const loadNotifications = async (targetPage = notifData.page) => {
+        if (course || !authorized("notification.read")) return;
+        const seq = ++notifSeq.current;
+        setNotifData(prev => ({ ...prev, loading: true, error: "" }));
+        try {
+            const { data } = await libraryRequest("/notifications/", "get", null, { page: targetPage });
+            if (seq !== notifSeq.current) return;
+            setNotifData({
+                loaded: true,
+                page: targetPage,
+                count: data.count || 0,
+                unread: data.unread_count || 0,
+                next: data.next,
+                previous: data.previous,
+                results: data.results || [],
+                loading: false,
+                error: "",
+                busyId: null,
+            });
+        } catch (e) {
+            if (seq !== notifSeq.current) return;
+            if (e.cause === "reauth" || e.response?.status === 401) return end();
+            setNotifData(prev => ({ ...prev, loaded: true, loading: false, error: "Chưa tải được thông báo." }));
+        }
+    };
+
+    const syncPlan = async planId => {
+        if (!planId || !authorized("plan.sync")) return;
+        try {
+            const { data } = await libraryRequest("/plans/" + planId + "/sync/", "post", {});
+            if (data.created?.length) inform("Có " + data.created.length + " thông báo mốc tiến độ mới.");
+            await loadPlan();
+            await loadNotifications(1);
+        } catch (e) {
+            if (e.cause === "reauth" || e.response?.status === 401) return end();
+            setNotifData(prev => ({ ...prev, error: "Chưa đồng bộ được mốc tiến độ." }));
+        }
+    };
+
+    const markRead = async item => {
+        if (!authorized("notification.write")) return login("notification.write", { dashboard: true });
+        setNotifData(prev => ({ ...prev, busyId: item.id, error: "" }));
+        try {
+            const { data } = await libraryRequest("/notifications/" + item.id + "/", "patch", { read: true });
+            setNotifData(prev => ({
+                ...prev,
+                unread: data.unread_count,
+                busyId: null,
+                results: prev.results.map(r => r.id === item.id ? { ...r, read_at: data.read_at, is_read: true } : r),
+            }));
+        } catch (e) {
+            if (e.cause === "reauth" || e.response?.status === 401) return end();
+            setNotifData(prev => ({ ...prev, busyId: null, error: "Chưa cập nhật được trạng thái đã đọc." }));
+        }
+    };
+
     const load = async id => {
         const { data } = await libraryRequest(course ? "/enrollments/" + id + "/" : "/users/dashboard/");
         if (!course) setHome(data);
@@ -46,6 +131,10 @@ const Dashboard = ({ route, navigation, login, end }) => {
         select(null);
         setHome(null);
         await load(id);
+        if (!course) {
+            await loadPlan();
+            await loadNotifications(1);
+        }
     });
     useEffect(() => {
         if (focused && route.params?.enrollment && !row) run(() => load(route.params.enrollment));
@@ -63,6 +152,7 @@ const Dashboard = ({ route, navigation, login, end }) => {
                     await libraryRequest("/sessions/" + session + "/complete/", "post", {});
                     inform("Đã xác nhận hoàn thành.");
                     await load(row?.id);
+                    if (planData.plan?.id && authorized("plan.sync")) await syncPlan(planData.plan.id);
                 }) : login("study.write", { enrollment: row?.id })}>Xác nhận hoàn thành</Button>}
         </>}
     </View>;
@@ -88,6 +178,8 @@ const Dashboard = ({ route, navigation, login, end }) => {
         setError("");
         scroll.current?.scrollTo({ y: 0, animated: false });
     };
+
+    const hasNotifAccess = authorized("plan.read") && authorized("notification.read");
 
     return <AccountScreen widePanel scroll={scroll}>
         <View style={local.body}>
@@ -128,6 +220,65 @@ const Dashboard = ({ route, navigation, login, end }) => {
                 </View>)}
                 <Pager list={list} number={number} change={page} />
             </> : home && <>
+                <View style={local.entry}>
+                    <View style={local.row}>
+                        <Text accessibilityRole="header" style={local.label}>Thông báo tiến độ</Text>
+                        {hasNotifAccess && <Text accessibilityLabel={"Chưa đọc " + badgeText(notifData.unread)}
+                            style={[styles.notice, { fontWeight: "700", color: notifData.unread > 0 ? "#A01524" : "#061454" }]}>
+                            Chưa đọc: {badgeText(notifData.unread)}
+                        </Text>}
+                    </View>
+                    {!hasNotifAccess ? <>
+                        <Text style={local.text}>Cấp quyền để xem lộ trình học tập cá nhân và thông báo đạt mốc tiến độ.</Text>
+                        <Button mode="outlined" disabled={busy}
+                            onPress={() => login("plan.read", { dashboard: true })}>Bật lộ trình và thông báo</Button>
+                    </> : <>
+                        {planData.loading ? <Text style={styles.notice}>Đang tải lộ trình…</Text> :
+                            planData.error ? <>
+                                <Text style={styles.error}>{planData.error}</Text>
+                                <Button mode="outlined" onPress={loadPlan}>Thử tải lộ trình</Button>
+                            </> : planData.plan ? <>
+                                <Text style={local.text}>
+                                    Lộ trình hiện hành · {planData.plan.done}/{planData.plan.total} mục · {planData.plan.percent}%
+                                </Text>
+                                <Meter value={planData.plan.percent} label="Tiến độ lộ trình cá nhân" />
+                                <Button mode="outlined" disabled={busy || notifData.loading}
+                                    onPress={() => authorized("plan.sync") ? syncPlan(planData.plan.id) :
+                                        login("plan.sync", { dashboard: true })}>
+                                    {authorized("plan.sync") ? "Đồng bộ mốc tiến độ" : "Cấp quyền đồng bộ mốc"}
+                                </Button>
+                            </> : <Text style={local.text}>Chưa có lộ trình học tập cá nhân.</Text>}
+
+                        {notifData.loading ? <Text style={styles.notice}>Đang tải thông báo…</Text> :
+                            notifData.error ? <>
+                                <Text style={styles.error}>{notifData.error}</Text>
+                                <Button mode="outlined" onPress={() => loadNotifications(notifData.page)}>Thử tải lại</Button>
+                            </> : !notifData.results.length ? <Text style={local.text}>Chưa có thông báo tiến độ nào.</Text> :
+                                <Fade>{notifData.results.map(item => <View key={item.id} style={local.entry}>
+                                    <Text style={item.is_read ? local.text : local.label}>
+                                        {item.is_read ? "✓ Đã đọc" : "● Chưa đọc"} · {item.plan_active ? "Lộ trình hiện hành" : "Lộ trình cũ"}
+                                    </Text>
+                                    <Text style={item.is_read ? local.text : local.label}>{item.message}</Text>
+                                    <Text style={local.text}>
+                                        Ghi nhận: {new Date(item.created_at).toLocaleString("vi-VN")}
+                                        {item.read_at ? " · Đã đọc: " + new Date(item.read_at).toLocaleString("vi-VN") : ""}
+                                    </Text>
+                                    {!item.is_read && <Button mode="outlined" disabled={notifData.busyId === item.id}
+                                        loading={notifData.busyId === item.id} onPress={() => markRead(item)}>
+                                        Đánh dấu đã đọc</Button>}
+                                </View>)}</Fade>}
+
+                        {(notifData.previous || notifData.next) && <View style={local.row}>
+                            <Button disabled={!notifData.previous || notifData.loading}
+                                onPress={() => loadNotifications(notifData.page - 1)}>Trang trước</Button>
+                            <Text style={local.text}>Trang {notifData.page}</Text>
+                            <Button disabled={!notifData.next || notifData.loading}
+                                onPress={() => loadNotifications(notifData.page + 1)}>Trang sau</Button>
+                        </View>}
+                        <Button disabled={notifData.loading} onPress={() => loadNotifications(notifData.page)}>Làm mới thông báo</Button>
+                    </>}
+                </View>
+
                 <Text style={local.label}>Đã mở {home.opened} học liệu khác nhau · Đã hoàn thành {home.completed} học liệu</Text>
                 <Text>Thời gian hoạt động đã ghi nhận · {duration(home.seconds)}</Text>
                 <Text style={local.label}>Lớp của tôi</Text>

@@ -2,7 +2,7 @@ import { AuthRequest } from "expo-auth-session";
 import * as Crypto from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
 import { Linking } from "react-native";
-import Apis, { connected, payment, study, quiz, discussion, endpoints, origin, web } from "./Apis";
+import Apis, { connected, payment, plan, study, quiz, discussion, endpoints, origin, web } from "./Apis";
 
 const clientId = web ? process.env.EXPO_PUBLIC_WEB_CLIENT_ID : process.env.EXPO_PUBLIC_ANDROID_CLIENT_ID;
 const callback = web ? "/app/callback/" : "/android/callback/";
@@ -48,9 +48,15 @@ export const authorize = async (permission, owner, label, target) => {
         scopes.push("material.read");
         if (permission !== "class.read") scopes.push("class.read");
     }
+    if (permission?.startsWith("plan.") || permission?.startsWith("notification.")) {
+        scopes.push("study.read", "material.read", "class.read", "plan.read", "notification.read");
+        if (permission === "plan.sync") scopes.push("plan.sync");
+        if (permission === "notification.write") scopes.push("notification.write");
+    }
     if (permission === "material.write") scopes.push("material.read");
     if (permission) scopes.push(permission);
-    const request = new AuthRequest({ clientId, redirectUri, scopes, state: Crypto.randomUUID() });
+    const uniqueScopes = Array.from(new Set(scopes));
+    const request = new AuthRequest({ clientId, redirectUri, scopes: uniqueScopes, state: Crypto.randomUUID() });
     const url = await request.makeAuthUrlAsync({ authorizationEndpoint: origin + endpoints.authorize });
     if (version !== generation) throw new Error("Phiên đã kết thúc.");
     await savePending({
@@ -265,7 +271,10 @@ export const libraryRequest = async (url, method = "get", data, params, options 
     const course = url.startsWith(endpoints.classes);
     const taking = url.startsWith("/attempts/") || url.endsWith("/attempts/") ||
         (course && method === "get" && session?.scopes.includes("quiz.attempt"));
-    const scope = payment(url) ? (method === "get" ? "payment.read" : "payment.write") :
+    const scope = plan(url) ? (url === "/plans/current/" ? "plan.read" :
+        url.endsWith("/sync/") ? "plan.sync" :
+        url === "/notifications/" ? "notification.read" : "notification.write") :
+        payment(url) ? (method === "get" ? "payment.read" : "payment.write") :
         study(url) ? (url.endsWith("/feedback/") ? "feedback.write" : method !== "get" ?
         "study.write" : url === "/users/dashboard/" ? "study.read" : "progress.read") :
         quiz(url) ? (taking ? "quiz.attempt" : method === "get" ? "quiz.read" : "quiz.write") :
