@@ -5,11 +5,16 @@ import styles from "../../styles/Styles";
 import { connected } from "../../configs/Apis";
 import { ready } from "../../configs/Auth";
 
-const Login = ({ navigation, route, login, retry, busy, message }) => (
+const Login = ({ navigation, route, login, retry, busy, common, message }) => (
     <AccountScreen>
         <Text accessibilityRole="header" aria-level={2} style={styles.heading}>Đăng nhập</Text>
         {route.params?.registered && (
             <Text accessibilityRole="alert" style={styles.success}>Đăng ký thành công.</Text>
+        )}
+        {(route.params?.registered ? route.params.common : common) && (
+            <Text accessibilityRole="alert" style={{ backgroundColor: "#fff3be", color: "#684900", padding: 10 }}>
+                Mật khẩu này khá phổ biến, bạn nên chọn mật khẩu khó đoán hơn.
+            </Text>
         )}
         <Button mode="contained" disabled={!ready || busy} loading={busy} onPress={() => login()}
             buttonColor="#061454" textColor="#FFFFFF" style={!ready ? styles.button : styles.action}

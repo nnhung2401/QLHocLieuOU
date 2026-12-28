@@ -127,8 +127,8 @@ const Dashboard = ({ route, navigation, login, end }) => {
                 </View>)}
                 <Pager list={list} number={number} change={page} />
             </> : home && <>
-                <Text style={local.label}>Đã mở {home.opened} học liệu khác nhau · Hoàn thành {home.completed}</Text>
-                <Text>Tổng thời gian học · {duration(home.seconds)}</Text>
+                <Text style={local.label}>Đã mở {home.opened} học liệu khác nhau · Đã hoàn thành {home.completed} học liệu</Text>
+                <Text>Thời gian hoạt động đã ghi nhận · {duration(home.seconds)}</Text>
                 <Text style={local.label}>Lớp của tôi</Text>
                 {!home.courses.length && <Text>Chưa có lớp học.</Text>}
                 {home.courses.map(item => <View key={item.id} style={local.entry}>

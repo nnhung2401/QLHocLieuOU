@@ -26,7 +26,7 @@ from .permissions import DiscussionPermission, ClassPermission, MaterialPermissi
 from .serializers import ConversationSerializer, ForumSerializer, MessageSerializer, PostSerializer
 from .serializers import ClassSerializer, ClassWriteSerializer, RouteItemSerializer
 from .serializers import CatalogSerializer, MaterialSerializer, MaterialWriteSerializer
-from .serializers import PasswordSerializer, ProfileSerializer, UserSerializer, discard_upload, remove_previous, upload_avatar
+from .serializers import common, PasswordSerializer, ProfileSerializer, UserSerializer, discard_upload, remove_previous, upload_avatar
 
 
 class UserViewSet(viewsets.ViewSet, generics.CreateAPIView):
@@ -40,6 +40,13 @@ class UserViewSet(viewsets.ViewSet, generics.CreateAPIView):
         "PATCH": [["profile.edit"]],
         "POST": [["password.change"]],
     }
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        if request.method == "POST" and response.status_code in (201, 204):
+            password = request.data.get("new_password") or request.data["password"]
+            if password.lower().strip() in common.passwords:
+                response["X-Password-Warning"] = "common"
+        return super().finalize_response(request, response, *args, **kwargs)
 
     def get_permissions(self):
         if self.action in ("create", "metadata"):
@@ -360,6 +367,14 @@ class ClassViewSet(LibraryViewSet):
     def retrieve(self, request, pk=None):
         course = self.get_object()
         data = self.get_serializer(course).data
+        if data["status"] and request.user.role == User.STUDENT:
+            entry = course.enrollment_set.get(student=request.user)
+            data["enrollment_id"] = entry.pk
+            if course.fee:
+                from .payments import configured
+                data["payment_available"] = bool(configured())
+            if "payment.read" in request.auth.scope.split():
+                data["payment_id"] = entry.payment_set.order_by("-id").values_list("id", flat=True).first()
         response = Response(data)
         if data["editable"] or data["status"] == "ACTIVE":
             links = list(course.classmaterial_set.filter(active=True).select_related("material").order_by("position"))

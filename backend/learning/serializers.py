@@ -5,7 +5,7 @@ import uuid
 import cloudinary
 from cloudinary import uploader
 from cloudinary.exceptions import Error
-from django.contrib.auth.password_validation import validate_password
+from django.contrib.auth.password_validation import CommonPasswordValidator
 from django.core.exceptions import ValidationError
 from django.db import DatabaseError, IntegrityError, transaction
 from PIL import Image
@@ -16,6 +16,20 @@ from .models import Feedback, StudySession
 from .models import Choice, Quiz, QuizAttempt, QuizQuestion, Topic
 from .models import Conversation, ForumPost, MaterialPost, Message
 from .models import Level, Material, OnlineClass, Subject, Topic, User
+from .validators import PasswordPolicy
+
+
+common = CommonPasswordValidator()
+
+
+def validate_new_password(attrs, field, user):
+    try:
+        PasswordPolicy().validate(attrs[field], user)
+    except ValidationError as exc:
+        raise serializers.ValidationError({field: exc.messages})
+    if attrs.pop("confirm") != attrs[field]:
+        raise serializers.ValidationError({"confirm": "Xác nhận mật khẩu chưa khớp."})
+    return attrs
 
 
 class AvatarUploadError(APIException):
@@ -108,29 +122,28 @@ class ProfileSerializer(serializers.ModelSerializer):
 
 
 class PasswordSerializer(serializers.Serializer):
+    confirm = serializers.CharField(trim_whitespace=False, write_only=True)
     old_password = serializers.CharField(trim_whitespace=False, write_only=True)
     new_password = serializers.CharField(trim_whitespace=False, write_only=True)
 
     def validate(self, attrs):
         if set(self.initial_data) != set(self.fields) or not all(
                 isinstance(value, str) for value in self.initial_data.values()):
-            raise serializers.ValidationError("Chỉ gửi mật khẩu cũ và mật khẩu mới.")
+            raise serializers.ValidationError("Chỉ gửi mật khẩu cũ, mật khẩu mới và xác nhận.")
         old, new = attrs["old_password"], attrs["new_password"]
         if not self.instance.check_password(old):
             raise serializers.ValidationError({"old_password": "Mật khẩu cũ không đúng."})
         if not new.strip() or new == old:
             raise serializers.ValidationError({"new_password": "Mật khẩu mới phải khác mật khẩu cũ và không để trống."})
-        try:
-            validate_password(new, self.instance)
-        except ValidationError as exc:
-            raise serializers.ValidationError({"new_password": exc.messages})
-        return attrs
+        return validate_new_password(attrs, "new_password", self.instance)
 
 
 class UserSerializer(ProfileSerializer):
+    confirm = serializers.CharField(trim_whitespace=False, write_only=True)
+
     class Meta:
         model = User
-        fields = ["id", "username", "password", "first_name", "last_name", "email", "avatar"]
+        fields = ["id", "username", "password", "confirm", "first_name", "last_name", "email", "avatar"]
         extra_kwargs = {
             "password": {"write_only": True, "trim_whitespace": False},
             "email": {"write_only": True},
@@ -151,13 +164,7 @@ class UserSerializer(ProfileSerializer):
         return super().to_internal_value(data)
 
     def validate(self, attrs):
-        if not attrs["password"].strip():
-            raise serializers.ValidationError({"password": "Mật khẩu không được chỉ chứa khoảng trắng."})
-        try:
-            validate_password(attrs["password"], User(**attrs))
-        except ValidationError as exc:
-            raise serializers.ValidationError({"password": exc.messages})
-        return attrs
+        return validate_new_password(attrs, "password", User(username=attrs["username"]))
 
     def create(self, validated_data):
         password = validated_data.pop("password")

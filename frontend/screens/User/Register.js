@@ -4,6 +4,7 @@ import { Button, HelperText, TextInput } from "react-native-paper";
 import AvatarPicker, { avatarFile } from "../../components/AvatarPicker";
 import Apis, { connected, endpoints } from "../../configs/Apis";
 import styles from "../../styles/Styles";
+import PasswordRules, { passwordRules } from "../../components/PasswordRules";
 import AccountScreen from "../../components/AccountScreen";
 
 const info = [
@@ -24,6 +25,9 @@ const Register = ({ navigation }) => {
     const [imageError, setImageError] = useState(null);
     const scroll = useRef(null);
     const inputs = useRef({});
+    const [visible, setVisible] = useState({});
+
+    const rules = passwordRules(user.password, user.username);
 
     const changeImage = (image, error = null) => {
         if (sending.current) return;
@@ -36,8 +40,7 @@ const Register = ({ navigation }) => {
 
         const data = {};
         for (const { field } of info) {
-            if (field === "confirm") continue;
-            const value = field === "password" ? user.password : user[field]?.trim();
+            const value = field === "password" || field === "confirm" ? user[field] : user[field]?.trim();
             if (value) data[field] = value;
         }
 
@@ -46,7 +49,7 @@ const Register = ({ navigation }) => {
         else if (data.username.length > 150 || /\s/.test(data.username))
             invalid.username = "Tên đăng nhập tối đa 150 ký tự và không có khoảng trắng.";
         if (!data.password?.trim()) invalid.password = "Vui lòng nhập mật khẩu.";
-        else if (data.password.length < 8) invalid.password = "Mật khẩu cần ít nhất 8 ký tự.";
+        else if (rules.some(([, ok]) => !ok)) invalid.password = "Hãy kiểm tra các điều kiện mật khẩu.";
         if (!user.confirm || user.confirm !== user.password)
             invalid.confirm = "Xác nhận mật khẩu phải khớp với mật khẩu.";
         if (data.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email))
@@ -75,7 +78,7 @@ const Register = ({ navigation }) => {
             const response = await Apis.post(endpoints.register, body);
             if (!navigation.isFocused()) return;
             if (response.status === 201 && response.data?.id && response.data.username === data.username)
-                navigation.popTo("Login", { registered: true });
+                navigation.popTo("Login", { registered: true, common: response.headers["x-password-warning"] === "common" });
             else
                 setErrors({ message: "Chưa xác nhận được kết quả đăng ký." });
         } catch (error) {
@@ -128,6 +131,10 @@ const Register = ({ navigation }) => {
                     <View key={field} style={field.endsWith("_name") ? styles.nameField : styles.field}>
                         <TextInput ref={input => { inputs.current[field] = input; }} {...props} mode="outlined" label={label} accessibilityLabel={label}
                             activeOutlineColor="#061454" style={styles.input} disabled={loading}
+                            autoComplete={props.secureTextEntry ? "new-password" : field === "username" ? "username" : undefined}
+                            secureTextEntry={props.secureTextEntry && !visible[field]}
+                            right={props.secureTextEntry && <TextInput.Affix text={visible[field] ? "Ẩn" : "Hiện"}
+                                onPress={() => setVisible({ ...visible, [field]: !visible[field] })} />}
                             maxLength={field.endsWith("_name") ? 150 : undefined}
                             autoCapitalize="none" autoCorrect={false} value={user[field] || ""}
                             error={!!errors[field]} onChangeText={text => {
@@ -135,6 +142,7 @@ const Register = ({ navigation }) => {
                                 setErrors({ ...errors, [field]: null, message: null });
                             }}
                             onSubmitEditing={field === "confirm" ? register : undefined} />
+                        {field === "password" && <PasswordRules rules={rules} />}
                         {errors[field] && <HelperText type="error">{errors[field]}</HelperText>}
                     </View>
                 ))}

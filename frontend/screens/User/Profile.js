@@ -29,7 +29,7 @@ const Profile = ({ navigation, user, update, login, end, permission, clear, mess
         setSaved(false);
         if (!authorized(scope)) return login(scope);
         if (scope.startsWith("study.")) navigation.navigate("Dashboard");
-        else if (scope === "progress.read" || scope === "feedback.write" || scope.startsWith("quiz.") || scope.startsWith("class.") || scope.startsWith("discussion.")) navigation.navigate("Classes");
+        else if (scope.startsWith("payment.") || scope === "progress.read" || scope === "feedback.write" || scope.startsWith("quiz.") || scope.startsWith("class.") || scope.startsWith("discussion.")) navigation.navigate("Classes");
         else if (scope.startsWith("material.")) navigation.navigate("Materials");
         else if (scope === "password.change") navigation.navigate("ChangePassword");
         else {

@@ -165,7 +165,7 @@ class StudyViewSet(AtomicViewSet):
             gap = (now - row.last_seen_at).total_seconds()
             expired = gap > 45
             if 0 < gap <= 45:
-                row.active_seconds += int(gap)
+                row.active_seconds = int((now - row.started_at).total_seconds())
                 row.last_seen_at = now
             if expired or data["action"] == "stop":
                 row.ended_at = row.last_seen_at

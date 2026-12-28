@@ -1,13 +1,14 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter, SimpleRouter
 
-from . import oauth, study, views
+from . import oauth, payments, study, views
 
 router = DefaultRouter()
 router.include_format_suffixes = False
 router.register("users", views.UserViewSet)
 
 catalog = SimpleRouter()
+catalog.register("", payments.PaymentViewSet, basename="payment")
 catalog.register("", study.StudyViewSet, basename="study")
 catalog.register("", views.QuizViewSet, basename="quiz")
 catalog.register("", views.DiscussionViewSet, basename="discussion")
@@ -18,6 +19,8 @@ catalog.register("levels", views.LevelViewSet, basename="level")
 catalog.register("materials", views.MaterialViewSet, basename="material")
 
 urlpatterns = [
+    path("api/payments/vnpay/ipn/", payments.ipn),
+    path("api/payments/vnpay/return/", payments.payment_return),
     path("", include(router.urls)),
     path("", include(catalog.urls)),
     path("accounts/login/", oauth.sign_in, name="login"),

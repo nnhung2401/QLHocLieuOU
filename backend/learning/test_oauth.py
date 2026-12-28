@@ -17,7 +17,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
 from rest_framework.exceptions import APIException
 
-from .models import LoginLink, User
+from .models import LoginLink, OAuthConsent, User
 from .oauth import checksum, lock_user, prune, end_session, revoke_all, permitted, revoke_roots
 from .tests import image_file, configure_upload
 
@@ -85,6 +85,8 @@ def measure(name, func):
     return result
 
 def account(t, method="get", owner=None, data=None, multipart=False):
+    if method == "post" and data and "new_password" in data:
+        data = {"confirm": data["new_password"], **data}
     url = PASSWORD if method == "post" else PROFILE
     if owner:
         url += "?id=" + str(owner)
@@ -106,12 +108,12 @@ def change_admin(c, u, **values):
     return form_post(c, '/admin/learning/user/'+str(u.pk)+'/change/', data)
 
 def reset_admin(c, u):
-    new = rand()
+    new = "Aa1!" + rand()
     return form_post(c, '/admin/learning/user/'+str(u.pk)+'/password/',
                           dict(password1=new, password2=new, usable_password='true'))
 
 
-pw = rand()
+pw = "Aa1!" + rand()
 read, edit, change = 'profile.read', 'profile.edit', 'password.change'
 scope3 = ' '.join((read, edit, change))
 
@@ -249,7 +251,7 @@ class OAuthTests(Scenario, TestCase):
         status = measure('bearer', lambda:self.get(t, expect=u))
         self.assertEqual(status, 200)
         authorization = self.ask(b, self.web, auto=True, stop=True)
-        self.assertTrue(authorization["form"])
+        self.assertTrue(authorization["code"])
         b1=self.issue(b, self.web)
         t2=self.issue(a2, self.web)
         pending = measure('F5', lambda:self.ask(a2, self.web, stop=True))
@@ -329,6 +331,27 @@ class OAuthTests(Scenario, TestCase):
         status = refresh(self.web, rand())[0]
         self.assertEqual(status, 400)
 
+    def test_saved_consent(self):
+        user = person()
+        browser = self.login(user)
+        self.assertEqual(self.ask(browser, self.web, consent=False)["error"], "access_denied")
+        self.assertFalse(OAuthConsent.objects.exists())
+        self.issue(browser, self.web)
+        consent = OAuthConsent.objects.get()
+        self.assertEqual((consent.expires - timezone.now()).days, 89)
+        self.assertEqual(exit_session(browser), 204)
+        browser = self.login(user)
+        self.assertTrue(self.ask(browser, self.web, stop=True)["code"])
+        self.assertEqual(OAuthConsent.objects.get().expires, consent.expires)
+        self.assertTrue(self.ask(self.login(person()), self.web, stop=True)["form"])
+        self.assertTrue(self.ask(self.login(user, self.android), self.android, stop=True)["form"])
+        self.issue(browser, self.web, edit)
+        self.assertTrue(self.ask(browser, self.web, stop=True)["code"])
+        OAuthConsent.objects.update(expires=timezone.now())
+        self.assertTrue(self.ask(browser, self.web, stop=True)["form"])
+        self.issue(browser, self.web, edit)
+        self.assertEqual(OAuthConsent.objects.get().scopes, edit)
+
     def test_consent(self):
         u = person()
         a = self.login(u)
@@ -345,7 +368,7 @@ class OAuthTests(Scenario, TestCase):
         authorization = self.ask(a, self.web, edit, stop=True)
         self.assertTrue(authorization["code"])
         authorization = self.ask(self.login(u), self.web, auto=True, stop=True)
-        self.assertTrue(authorization["form"])
+        self.assertTrue(authorization["code"])
         authorization = self.ask(newclient(), self.web)
         self.assertTrue(authorization["login"])
         status = a.post('/accounts/logout/', secure=True).status_code
@@ -524,7 +547,7 @@ class OAuthTests(Scenario, TestCase):
     def test_password_rules(self):
         user = person()
         token = self.issue(self.login(user), self.web, scope3)
-        valid = {"old_password": pw, "new_password": rand()}
+        valid = {"old_password": pw, "new_password": "Aa1!" + rand()}
         for data in [{}, {"old_password": pw}, {**valid, "id": user.pk}, {**valid, "old_password": rand()},
                      *[{**valid, "new_password": value} for value in (pw, "123", " " * 20, None, 123456789)]]:
             r = account(token, "post", data=data)
@@ -533,7 +556,7 @@ class OAuthTests(Scenario, TestCase):
         user.refresh_from_db()
         self.assertTrue(user.check_password(pw))
         self.assertEqual(self.get(token), 200)
-        new = " " + rand() + " "
+        new = " Aa1!" + rand() + " "
         r = account(token, "post", data={**valid, "new_password": new})
         self.assertEqual((r.status_code, r.content), (204, b""))
         user.refresh_from_db()
@@ -564,7 +587,7 @@ class OAuthTests(Scenario, TestCase):
                 if scope == read:
                     status = account(t, 'get', owner=(u if user == v else v).pk).status_code
                     self.assertEqual(status, 403)
-            status = account(password_token, 'post', data={'old_password': pw, 'new_password': rand()}).status_code
+            status = account(password_token, 'post', data={'old_password': pw, 'new_password': 'Aa1!' + rand()}).status_code
             self.assertEqual(status, 204)
             self.assertEqual(self.get(password_token), 401)
         self.assertEqual(self.get(c=self.manager()), 401)
@@ -638,7 +661,7 @@ class OAuthTests(Scenario, TestCase):
                 self.assertEqual(status, 302)
                 self.assertNotEqual(User.objects.get(pk=u.pk).password, u.password)
             else:
-                status = account(t, 'post', data={'old_password':pw, 'new_password':rand()}).status_code
+                status = account(t, 'post', data={'old_password':pw, 'new_password':'Aa1!' + rand()}).status_code
                 self.assertEqual(status, 204)
             self.assertEqual(self.get(t), 401)
             self.assertEqual(self.get(tb), 401)
@@ -678,12 +701,12 @@ class OAuthTests(Scenario, TestCase):
         self.assertEqual(self.get(both, expect=u), 200)
         authorization = self.ask(a, self.web)
         self.assertTrue(authorization["code"])
-        status = account(both, 'post', data={'old_password':rand(), 'new_password':rand()}).status_code
+        status = account(both, 'post', data={'old_password':rand(), 'new_password':'Aa1!' + rand()}).status_code
         self.assertEqual(status, 400)
         self.assertEqual(self.get(both), 200)
         status = account(both, 'patch', owner=superuser.pk, data={'first_name': 'Updated'}).status_code
         self.assertEqual(status, 403)
-        status = account(both, 'post', owner=superuser.pk, data={'old_password':pw, 'new_password':rand()}).status_code
+        status = account(both, 'post', owner=superuser.pk, data={'old_password':pw, 'new_password':'Aa1!' + rand()}).status_code
         self.assertEqual(status, 403)
         self.assertFalse(User.objects.get(pk=superuser.pk).first_name)
         status = exit_session(a)
@@ -746,7 +769,7 @@ class OAuthTests(Scenario, TestCase):
             self.assertNotEqual(browser.session['root'], old_id)
             self.assertNotIn('approved', browser.session)
             authorization = self.ask(browser, self.web, stop=True)
-            self.assertTrue(authorization["form"])
+            self.assertTrue(authorization["code"])
             fresh = self.issue(browser, self.web)
             self.assertEqual(self.get(fresh, expect=user), 200)
             self.assertIn(self.get(access), [401, 403])
@@ -905,7 +928,7 @@ class OAuthTests(Scenario, TestCase):
                 else:
                     self.assertNotEqual(browser.session["root"], old_pk)
                     approval = self.ask(browser, self.web, stop=True)
-                    self.assertTrue(approval["form"])
+                    self.assertTrue(approval["code"])
 
     def test_admin_with_stale_key(self):
         admin = self.manager()
@@ -1121,7 +1144,7 @@ class OAuthTransactionTests(Scenario, TransactionTestCase):
             pending = self.ask(browser, self.web)
             mobile = self.issue(self.login(user, self.android), self.android)
             with fault:
-                result = account(token, "post", data={"old_password": pw, "new_password": rand()})
+                result = account(token, "post", data={"old_password": pw, "new_password": "Aa1!" + rand()})
             self.assertEqual(result.status_code, 500)
             user.refresh_from_db()
             self.assertTrue(user.check_password(pw))
@@ -1141,7 +1164,7 @@ class OAuthTransactionTests(Scenario, TransactionTestCase):
         pending = self.ask(b, self.web)
         mobile = self.issue(self.login(user, self.android), self.android, scope3)
         independent = self.issue(self.login(other, self.android), self.android)
-        choices = [rand(), rand()]
+        choices = ["Aa1!" + rand(), "Aa1!" + rand()]
 
         def change_with(token, password):
             data = {"old_password": pw, "new_password": password}

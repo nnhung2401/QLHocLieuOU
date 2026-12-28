@@ -36,7 +36,7 @@ const Startup = () => {
             transform: [{ scale: value.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1] }) }] }}>
             <Animated.Image source={require("../assets/ou-logo-white.png")} resizeMode="contain"
                 style={{ width: 220, height: 70 }} />
-            <Text style={{ color: "white", fontSize: 22, marginTop: 14, fontWeight: "600" }}>Học liệu số</Text>
+            <Text style={{ color: "white", fontSize: 22, marginTop: 14, fontWeight: "600" }}>Quản Lý Học Liệu Số</Text>
         </Animated.View>
     </View>;
 };

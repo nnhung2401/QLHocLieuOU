@@ -271,3 +271,11 @@ class StudyTests(Scenario, TransactionTestCase):
         self.assertEqual(gv.get(detail).json()["scores"], home["scores"])
         self.assertEqual(gv.post(detail + "feedback/", self.body, format="json").status_code, 201)
         self.assertEqual(sv.get(self.home).json()["courses"][0]["feedback"][0]["suggestion"], "Ôn tập")
+
+    def test_fraction(self):
+        row = self.begin("fraction")
+        for i, seconds in enumerate([0.3, 0.8, 1.2, 31.9, 62.4, 92.8, 138], 1):
+            with patch("learning.study.server_time", return_value=row.started_at + timedelta(seconds=seconds)):
+                response = self.beat(i).json()
+            self.assertEqual(response["active_seconds"], min(92, int(seconds)))
+        self.assertTrue(response["expired"])

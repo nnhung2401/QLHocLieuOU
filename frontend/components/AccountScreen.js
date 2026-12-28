@@ -29,7 +29,7 @@ const AccountScreen = ({ children, scroll, widePanel }) => {
                             accessibilityLabel="Trường Đại học Mở Thành phố Hồ Chí Minh"
                             resizeMode="contain" style={styles.logo} />
                         <Text accessibilityRole="header" style={[styles.title, wide && styles.titleWide]}>
-                            Hệ thống quản lý học liệu số
+                            Quản Lý Học Liệu Số
                         </Text>
                     </View>
                 </View>

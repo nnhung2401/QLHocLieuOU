@@ -6,7 +6,7 @@
         <a href="/app/">Về trang đăng nhập</a>
     {% else %}
         <h1>Xác nhận đăng xuất</h1>
-        <p>Tài khoản <strong>{{ user.username }}</strong> · {{ app.name }}</p>
+        <p>Tài khoản <strong>{{ user.username }}</strong> · Quản Lý Học Liệu Số</p>
         <form method="post">
             {% csrf_token %}
             <input type="hidden" name="label">

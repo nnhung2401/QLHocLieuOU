@@ -92,7 +92,7 @@ class AccountAdminTests(TestCase):
 
     @classmethod
     def setUpTestData(cls):
-        cls.password = get_random_string(32)
+        cls.password = "Aa1!" + get_random_string(32)
         cls.root = User.objects.create_superuser("rootadmin", password=cls.password)
         cls.manager = User.objects.create_user(
             "manager", password=cls.password, role=User.ADMIN, is_staff=True,
@@ -318,7 +318,7 @@ class AccountAdminTests(TestCase):
         return response
 
     def test_protected_accounts_and_password_urls(self):
-        new = get_random_string(32)
+        new = "Aa1!" + get_random_string(32)
         reset = {"password1": new, "password2": new, "usable_password": "true"}
         for actor in (self.student, self.viewer, self.manager):
             self.client.force_login(actor)
@@ -385,7 +385,7 @@ class AccountAdminTests(TestCase):
         self.assertEqual(account.get_all_permissions(), {"learning.view_user"})
 
     def change_own_password(self, user):
-        new = get_random_string(32)
+        new = "Aa1!" + get_random_string(32)
         response = self.client.post("/admin/password_change/", {
             "old_password": self.password, "new_password1": new, "new_password2": new,
         })
@@ -396,7 +396,7 @@ class AccountAdminTests(TestCase):
     def test_personal_password_and_authorized_reset(self):
         self.client.force_login(self.manager)
         self.change_own_password(self.manager)
-        new = get_random_string(32)
+        new = "Aa1!" + get_random_string(32)
         url = f"{self.users}{self.student.pk}/password/"
         response = self.client.post(url, {
             "password1": new, "password2": new, "usable_password": "true",
@@ -422,8 +422,8 @@ def configure_upload(test):
 
 class RegistrationTests(TestCase):
     def setUp(self):
-        self.password = " " + get_random_string(32) + " "
-        self.data = {"username": "student", "password": self.password}
+        self.password = " Aa1!" + get_random_string(32) + " "
+        self.data = {"username": "student", "password": self.password, "confirm": self.password}
         self.upload = self.enterContext(patch("cloudinary.uploader.upload_resource"))
 
     def test_create_student_without_avatar(self):
@@ -444,13 +444,34 @@ class RegistrationTests(TestCase):
         self.assertNotIn("sessionid", response.cookies)
         self.upload.assert_not_called()
 
+    def test_policy(self):
+        from .serializers import common
+        def register(name, value, **fields):
+            return self.client.post("/users/", {"username": name, "password": value, **fields},
+                                    content_type="application/json")
+
+        for value in ("Aa1!abc", "aa1!abcd", "AA1!ABCD", "AaA!abcd", "Aa12 abc", "Aa12abcd"):
+            self.assertEqual(register("policy", value, confirm=value).status_code, 400)
+        value = "Aa12abcd@"
+        self.assertEqual(register(value, value, confirm=value).status_code, 400)
+        self.assertEqual(register("policy", value).status_code, 400)
+        self.assertEqual(register("policy", value, confirm="different").status_code, 400)
+        value = "Aa12abc@"
+        self.assertEqual(register("Aa12abc", value, confirm=value).status_code, 201)
+        popular = next(s.capitalize() for s in common.passwords if len(s) >= 8 and s.isascii()
+                       and s[0].isalpha() and s[1].isalpha() and any(c.isdigit() for c in s)
+                       and any(not c.isalnum() and not c.isspace() for c in s))
+        response = register("popular", popular, confirm=popular)
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response["X-Password-Warning"], "common")
+
     def test_whitespace_password(self):
         configure_upload(self)
         self.upload.return_value = cloudinary.CloudinaryResource("sample", type="upload", resource_type="image")
         for kind in ["json", "multipart", "multipart_avatar"]:
             for i, password in enumerate([" " * 12, " \t\r\n" * 3]):
                 with self.subTest(kind=kind, case=i):
-                    data = {"username": f"sv_{kind}_{i}", "password": password}
+                    data = {"username": f"sv_{kind}_{i}", "password": password, "confirm": password}
                     if kind == "multipart_avatar":
                         data["avatar"] = image_file()
                     options = {"content_type": "application/json"} if kind == "json" else {}

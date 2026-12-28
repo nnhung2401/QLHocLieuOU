@@ -40,6 +40,18 @@ class User(AbstractUser):
 
 
 
+class OAuthConsent(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    application = models.ForeignKey(Application, on_delete=models.CASCADE)
+    scopes = models.TextField()
+    expires = models.DateTimeField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['user', 'application'], name='unique_user_consent'),
+        ]
+
+
 class LoginLink(models.Model):
     user = models.ForeignKey(User, null=True, on_delete=models.CASCADE)
     application = models.ForeignKey(Application, null=True, on_delete=models.CASCADE)
@@ -476,3 +488,39 @@ class Feedback(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["teacher", "send_ref"], name="teacher_send_ref")]
+
+
+class Payment(models.Model):
+    STATUS = {"PENDING": "Chờ xác minh", "SUCCESS": "Thành công", "FAILED": "Thất bại", "CANCELLED": "Đã hủy"}
+    enrollment = models.ForeignKey(Enrollment, on_delete=models.PROTECT)
+    order_ref = models.CharField(max_length=32, unique=True)
+    amount = models.DecimalField(max_digits=12, decimal_places=0)
+    method = models.CharField(max_length=20, blank=True)
+    provider_ref = models.CharField(max_length=15, blank=True, db_index=True)
+    status = models.CharField(max_length=9, choices=STATUS, default="PENDING")
+    created_at = models.DateTimeField(auto_now_add=True)
+    paid_at = models.DateTimeField(null=True)
+    needs_review = models.BooleanField(default=False)
+
+    class Meta:
+        verbose_name = "Thanh toán"
+        verbose_name_plural = "Thanh toán"
+        constraints = [
+            models.CheckConstraint(condition=Q(amount__gt=0), name="payment_positive"),
+            models.CheckConstraint(condition=Q(status="SUCCESS", paid_at__isnull=False) |
+                                   Q(status__in=["PENDING", "FAILED", "CANCELLED"], paid_at=None),
+                                   name="payment_status_date"),
+        ]
+
+
+class PaymentEvent(models.Model):
+    payment = models.ForeignKey(Payment, on_delete=models.PROTECT)
+    received_at = models.DateTimeField(auto_now_add=True)
+    result = models.CharField(max_length=5)
+    provider_ref = models.CharField(max_length=15, blank=True)
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    outcome = models.CharField(max_length=7, choices={"APPLIED": "Đã ghi", "REVIEW": "Đối soát", "REPEAT": "Lặp"})
+
+    class Meta:
+        verbose_name = "Thông báo thanh toán"
+        verbose_name_plural = "Thông báo thanh toán"

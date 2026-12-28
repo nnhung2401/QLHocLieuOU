@@ -20,6 +20,7 @@ const Stack = createNativeStackNavigator();
 const App = () => {
     const [user, setUser] = useState(null);
     const [permission, setPermission] = useState(null);
+    const [common, setCommon] = useState(false);
     const [message, setMessage] = useState("");
     const [busy, setBusy] = useState(false);
     const [starting, setStarting] = useState(true);
@@ -29,6 +30,7 @@ const App = () => {
     const opening = useRef(false);
 
     const end = async (logout = false, changed = false) => {
+        setCommon(changed === "common");
         setUser(null);
         setPermission(null);
         setRetry(false);
@@ -157,34 +159,34 @@ const App = () => {
         <NavigationContainer>
             <Stack.Navigator screenOptions={{ headerShown: false }}>
                 {user ? <>
-                    <Stack.Screen name="Profile" options={{ title: "Hồ sơ | Học liệu số" }}>
+                    <Stack.Screen name="Profile" options={{ title: "Hồ sơ | Quản Lý Học Liệu Số" }}>
                         {props => <Profile {...props} user={user} update={setUser} login={login} end={end}
                             permission={permission} clear={() => setPermission(null)} message={message} busy={busy} />}
                     </Stack.Screen>
-                    <Stack.Screen name="Dashboard" options={{ title: "Tiến độ | Học liệu số" }}>
+                    <Stack.Screen name="Dashboard" options={{ title: "Tiến độ | Quản Lý Học Liệu Số" }}>
                         {props => <Dashboard {...props} login={login} end={end} />}
                     </Stack.Screen>
-                    <Stack.Screen name="Quizzes" options={{ title: "Kiểm tra | Học liệu số" }}>
+                    <Stack.Screen name="Quizzes" options={{ title: "Kiểm tra | Quản Lý Học Liệu Số" }}>
                         {props => <Quizzes {...props} user={user} login={login} end={end} />}
                     </Stack.Screen>
-                    <Stack.Screen name="Discussion" options={{ title: "Trao đổi | Học liệu số" }}>
+                    <Stack.Screen name="Discussion" options={{ title: "Trao đổi | Quản Lý Học Liệu Số" }}>
                         {props => <Discussion {...props} user={user} login={login} end={end} />}
                     </Stack.Screen>
-                    <Stack.Screen name="Classes" options={{ title: "Lớp học | Học liệu số" }}>
+                    <Stack.Screen name="Classes" options={{ title: "Lớp học | Quản Lý Học Liệu Số" }}>
                         {props => <Classes {...props} user={user} login={login} end={end} message={message} />}
                     </Stack.Screen>
-                    <Stack.Screen name="Materials" options={{ title: "Quản lý học liệu | Học liệu số" }}>
+                    <Stack.Screen name="Materials" options={{ title: "Quản lý học liệu | Quản Lý Học Liệu Số" }}>
                         {props => <Materials {...props} user={user} login={login} end={end} message={message} />}
                     </Stack.Screen>
-                    <Stack.Screen name="ChangePassword" options={{ title: "Đổi mật khẩu | Học liệu số" }}>
-                        {props => <ChangePassword {...props} end={end} />}
+                    <Stack.Screen name="ChangePassword" options={{ title: "Đổi mật khẩu | Quản Lý Học Liệu Số" }}>
+                        {props => <ChangePassword {...props} user={user} end={end} />}
                     </Stack.Screen>
                 </> : <>
-                    <Stack.Screen name="Login" options={{ title: "Đăng nhập | Học liệu số" }}>
-                        {props => <Login {...props} login={login} retry={retry ? verify : null} busy={busy} message={message} />}
+                    <Stack.Screen name="Login" options={{ title: "Đăng nhập | Quản Lý Học Liệu Số" }}>
+                        {props => <Login {...props} common={common} login={login} retry={retry ? verify : null} busy={busy} message={message} />}
                     </Stack.Screen>
                     <Stack.Screen name="Register" component={Register}
-                        options={{ title: "Đăng ký sinh viên | Học liệu số" }} />
+                        options={{ title: "Đăng ký sinh viên | Quản Lý Học Liệu Số" }} />
                 </>}
             </Stack.Navigator>
         </NavigationContainer>

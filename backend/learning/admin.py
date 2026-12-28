@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta
+
 from django import forms
 from django.contrib import admin
 from django.contrib.admin.forms import AdminAuthenticationForm
@@ -13,6 +15,7 @@ from django.utils.html import format_html
 from oauth2_provider.models import Application, AccessToken, Grant, RefreshToken
 
 from .material_files import cleanup
+from .models import Payment, PaymentEvent
 from .models import Feedback, Quiz, QuizAttempt, StudySession
 from .models import Conversation, ForumPost, MaterialPost, Message
 from .models import ClassMaterial, Enrollment, Level, LoginLink, Material, OnlineClass, Subject, Topic, User
@@ -32,7 +35,7 @@ class AdminLoginForm(AdminAuthenticationForm):
 
 class LearningAdminSite(admin.AdminSite):
     login_form = AdminLoginForm
-    site_header = "Quản trị học liệu số"
+    site_header = "Quản trị Quản Lý Học Liệu Số"
 
     def login(self, request, extra_context=None):
         if has_active_app_session(request):
@@ -376,3 +379,55 @@ class StudyAdmin(AttemptAdmin):
 @admin.register(Feedback, site=admin_site)
 class FeedbackAdmin(AttemptAdmin):
     list_display = ["id", "teacher_id", "enrollment_id", "created_at"]
+
+
+class TransactionAdmin(ClassMaterialAdmin):
+    ordering = ["-id"]
+    list_per_page = 20
+    actions = None
+    search_help_text = "Mã đơn, mã giao dịch, tài khoản, ngày DD/MM/YYYY hoặc tháng MM/YYYY"
+
+    def has_view_permission(self, request, obj=None):
+        return request.user.role == User.ADMIN and super().has_view_permission(request)
+
+    def get_search_results(self, request, queryset, search_term):
+        # Lọc theo khoảng giờ Việt Nam, không cần bảng múi giờ của MySQL.
+        if "/" in search_term:
+            month = search_term.count("/") == 1
+            try:
+                start = timezone.make_aware(datetime.strptime(search_term, "%m/%Y" if month else "%d/%m/%Y"))
+                end = (start + timedelta(days=32)).replace(day=1) if month else start + timedelta(days=1)
+            except (ValueError, OverflowError):
+                return queryset.none(), False
+            return queryset.filter(**{self.date_field + "__gte": start, self.date_field + "__lt": end}), False
+        return super().get_search_results(request, queryset, search_term)
+
+
+@admin.register(Payment, site=admin_site)
+class PaymentAdmin(TransactionAdmin):
+    list_display = ["order_ref", "student", "course", "amount", "status", "method", "created_at", "paid_at", "needs_review"]
+    list_filter = ["status", "needs_review", "method"]
+    date_field = "created_at"
+    search_fields = ["=order_ref", "=provider_ref", "enrollment__student__username", "enrollment__course__title"]
+    list_select_related = ["enrollment__student", "enrollment__course"]
+
+    @admin.display(description="Sinh viên")
+    def student(self, obj):
+        return obj.enrollment.student
+
+    @admin.display(description="Lớp")
+    def course(self, obj):
+        return obj.enrollment.course
+
+
+@admin.register(PaymentEvent, site=admin_site)
+class PaymentEventAdmin(TransactionAdmin):
+    list_display = ["order", "received_at", "result", "outcome", "amount", "provider_ref"]
+    list_filter = ["outcome"]
+    search_fields = ["=payment__order_ref", "=provider_ref", "payment__enrollment__student__username"]
+    list_select_related = ["payment"]
+    date_field = "received_at"
+
+    @admin.display(description="Mã đơn")
+    def order(self, obj):
+        return obj.payment.order_ref

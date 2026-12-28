@@ -18,7 +18,7 @@ from oauth2_provider.settings import oauth2_settings
 from oauth2_provider.views.base import AuthorizationView, RevokeTokenView, TokenView
 from oauthlib.oauth2 import Server
 
-from .models import LoginLink, User
+from .models import LoginLink, OAuthConsent, User
 
 
 def eligible(user):
@@ -123,6 +123,7 @@ def revoke_roots(roots):
 
 
 def revoke_all(user):
+    OAuthConsent.objects.filter(user=user).delete()
     revoke_roots(LoginLink.objects.filter(user=user, revoked=False))
 
 
@@ -197,6 +198,8 @@ class Authorize(AuthorizationView):
         if request.method == 'GET':
             request.GET = request.GET.copy()
             request.GET['approval_prompt'] = 'force'
+        consent = OAuthConsent.objects.filter(user=user, application=app, expires__gt=timezone.now()).first()
+        self.approved = set(consent.scopes.split()) if consent else set()
         response = super().dispatch(request, *args, **kwargs)
         code = parse_qs(urlsplit(response.get('Location', '')).query).get('code')
         if code:
@@ -209,7 +212,11 @@ class Authorize(AuthorizationView):
                 grant.save(update_fields=['expires'])
             LoginLink.objects.create(parent=root, grant=grant)
             if request.method == 'POST':
-                request.session['approved'] = grant.scope.split()
+                OAuthConsent.objects.update_or_create(
+                    user=user, application=app,
+                    defaults={'scopes': ' '.join(sorted(self.approved.union(grant.scope.split()))),
+                              'expires': timezone.now() + timedelta(days=90)},
+                )
         return response
 
     def validate_authorization_request(self, request):
@@ -218,9 +225,12 @@ class Authorize(AuthorizationView):
 
     def render_to_response(self, context, **kwargs):
         scopes = context['scopes']
-        if self.request.method == 'GET' and scopes and set(scopes) <= set(self.request.session.get('approved', [])):
+        if self.request.method == 'GET' and scopes and set(scopes) <= self.approved:
             uri, *_ = self.create_authorization_response(self.request, ' '.join(scopes), self.credentials, True)
             return self.redirect(uri, context['application'])
+        if scopes:
+            descriptions = settings.OAUTH2_PROVIDER['SCOPES']
+            context['scopes_descriptions'] = [descriptions[s] for s in scopes if s not in self.approved]
         return super().render_to_response(context, **kwargs)
 
 

@@ -2,7 +2,7 @@ import { AuthRequest } from "expo-auth-session";
 import * as Crypto from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
 import { Linking } from "react-native";
-import Apis, { connected, study, quiz, discussion, endpoints, origin, web } from "./Apis";
+import Apis, { connected, payment, study, quiz, discussion, endpoints, origin, web } from "./Apis";
 
 const clientId = web ? process.env.EXPO_PUBLIC_WEB_CLIENT_ID : process.env.EXPO_PUBLIC_ANDROID_CLIENT_ID;
 const callback = web ? "/app/callback/" : "/android/callback/";
@@ -26,6 +26,10 @@ export const authorize = async (permission, owner, label) => {
     if (!ready) throw new Error("Chưa có kết nối đăng nhập.");
     const previous = web ? localStorage.getItem(marker) : null;
     const scopes = ["profile.read"];
+    if (permission?.startsWith("payment.")) {
+        scopes.push("class.read", "material.read");
+        if (permission === "payment.write") scopes.push("payment.read");
+    }
     if (permission?.startsWith("study.")) {
         scopes.push("material.read", "class.read");
         if (permission === "study.write") scopes.push("study.read");
@@ -218,8 +222,11 @@ export const restore = async () => {
     if (!ready) return null;
     if (!web) return renew();
     await savePending(null);
-    if (localStorage.getItem(marker) && !sessionStorage.getItem("qlhs.attempt"))
-        await renew();
+    if (localStorage.getItem(marker) && !sessionStorage.getItem("qlhs.attempt")) {
+        if (window.location.search === "?payment=check")
+            await authorize("payment.read", null, localStorage.getItem(marker));
+        else await renew();
+    }
     return null;
 };
 
@@ -251,13 +258,15 @@ export const saveChanges = async (permission, data) => {
         await Apis.patch(endpoints.profile, data, config) :
         await Apis.post(endpoints.password, data, config);
     if (current !== session || sessionChanged() || response.status !== 204) throw new Error("Chưa xác nhận được thay đổi.");
+    return response.headers["x-password-warning"] === "common";
 };
 
 export const libraryRequest = async (url, method = "get", data, params, options = {}) => {
     const course = url.startsWith(endpoints.classes);
     const taking = url.startsWith("/attempts/") || url.endsWith("/attempts/") ||
         (course && method === "get" && session?.scopes.includes("quiz.attempt"));
-    const scope = study(url) ? (url.endsWith("/feedback/") ? "feedback.write" : method !== "get" ?
+    const scope = payment(url) ? (method === "get" ? "payment.read" : "payment.write") :
+        study(url) ? (url.endsWith("/feedback/") ? "feedback.write" : method !== "get" ?
         "study.write" : url === "/users/dashboard/" ? "study.read" : "progress.read") :
         quiz(url) ? (taking ? "quiz.attempt" : method === "get" ? "quiz.read" : "quiz.write") :
         url.endsWith("/enroll/") ? "class.enroll" :

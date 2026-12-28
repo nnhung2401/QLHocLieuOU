@@ -87,6 +87,7 @@ DATABASES = {
 }
 
 AUTH_PASSWORD_VALIDATORS = [
+    {"NAME": "learning.validators.PasswordPolicy"},
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
     {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"},
     {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
@@ -126,6 +127,8 @@ OAUTH2_PROVIDER = {
     "REFRESH_TOKEN_REUSE_PROTECTION": True,
     "REFRESH_TOKEN_GRACE_PERIOD_SECONDS": 0,
     "SCOPES": {
+        "payment.read": "Xem thanh toán của mình",
+        "payment.write": "Khởi tạo thanh toán học phí",
         "study.read": "Xem quá trình học của mình",
         "study.write": "Ghi nhận phiên học và xác nhận hoàn thành",
         "progress.read": "Theo dõi tiến độ lớp phụ trách",
@@ -146,3 +149,7 @@ OAUTH2_PROVIDER = {
     },
     "DEFAULT_SCOPES": ["profile.read"],
 }
+
+VNPAY_TMN_CODE = os.getenv("VNPAY_TMN_CODE", "")
+VNPAY_HASH_SECRET = os.getenv("VNPAY_HASH_SECRET", "")
+VNPAY_RETURN_URL = os.getenv("VNPAY_RETURN_URL", "")

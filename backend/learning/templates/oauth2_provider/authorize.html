@@ -9,7 +9,7 @@
         <form id="authorizationForm" method="post">
             {% csrf_token %}
             {% for field in form.hidden_fields %}{{ field }}{% endfor %}
-            <p>Cho phép <strong>{{ application.name }}</strong> sử dụng tài khoản {{ user.username }} để</p>
+            <p>Cho phép <strong>Quản Lý Học Liệu Số</strong> sử dụng tài khoản {{ user.username }} để</p>
             <ul>{% for scope in scopes_descriptions %}<li>{{ scope }}</li>{% endfor %}</ul>
             {% if form.errors %}<p role="alert">Yêu cầu chưa hợp lệ. Vui lòng thử lại.</p>{% endif %}
             <button type="submit" name="allow" value="true" class="primary">Đồng ý</button>
