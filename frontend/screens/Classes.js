@@ -8,7 +8,8 @@ import { endpoints, paymentUrl, web } from "../configs/Apis";
 import { authorized, libraryRequest, openPrivate } from "../configs/Auth";
 import styles from "../styles/Styles";
 
-const canPay = item => item.payment_available && /^https:\/\/sandbox\.[a-z0-9.-]+\/paymentv2\/vpcpay\.html$/.test(paymentUrl);
+const SANDBOX_VNPAY = "https://sandbox.vnpaytest.vn/paymentv2/vpcpay.html";
+const canPay = item => item.payment_available && paymentUrl === SANDBOX_VNPAY;
 const path = id => endpoints.classes + id + "/";
 const price = fee => Number(fee) ? Number(fee).toLocaleString("vi-VN") + " VNĐ" : "Miễn phí";
 const status = row => !row.active ? "Đã ngừng" : row.status === "PENDING" ? "Chờ thanh toán" :
