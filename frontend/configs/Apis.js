@@ -2,6 +2,7 @@ import axios from "axios";
 import { Platform } from "react-native";
 
 export const web = Platform.OS === "web";
+export const paymentUrl = process.env.EXPO_PUBLIC_VNPAY_PAYMENT_URL;
 const url = process.env.EXPO_PUBLIC_API_URL;
 const local = web && (__DEV__ || process.env.EXPO_PUBLIC_LOOPBACK === "1") &&
     window.location.protocol === "http:" &&

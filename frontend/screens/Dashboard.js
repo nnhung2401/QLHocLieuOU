@@ -48,8 +48,9 @@ const Dashboard = ({ route, navigation, login, end }) => {
         await load(id);
     });
     useEffect(() => {
-        if (focused && !course) refresh();
-    }, [focused]);
+        if (focused && route.params?.enrollment && !row) run(() => load(route.params.enrollment));
+        else if (focused && !course) refresh();
+    }, [focused, route.params]);
 
     const material = (id, title, session, done) => <View key={id} style={local.entry}>
         <Text style={local.label}>{title}</Text>
@@ -62,7 +63,7 @@ const Dashboard = ({ route, navigation, login, end }) => {
                     await libraryRequest("/sessions/" + session + "/complete/", "post", {});
                     inform("Đã xác nhận hoàn thành.");
                     await load(row?.id);
-                }) : login("study.write")}>Xác nhận hoàn thành</Button>}
+                }) : login("study.write", { enrollment: row?.id })}>Xác nhận hoàn thành</Button>}
         </>}
     </View>;
 
@@ -113,7 +114,7 @@ const Dashboard = ({ route, navigation, login, end }) => {
                         <Button mode="contained" buttonColor="#061454" loading={busy}
                             disabled={busy || !evaluation.trim() || !suggestion.trim()} onPress={send}>
                             {error ? "Thử gửi lại" : "Gửi nhận xét"}</Button>
-                    </> : <Button onPress={() => login("feedback.write")}>Xin quyền gửi nhận xét</Button>)}
+                    </> : <Button onPress={() => login("feedback.write", { course, enrollment: row.id })}>Xin quyền gửi nhận xét</Button>)}
                     <Text style={local.label}>Lộ trình lớp</Text>
                     {!row.materials.length && <Text>Chưa có học liệu.</Text>}
                     {row.materials.map(m => material(m.id, m.position + ". " + m.title +

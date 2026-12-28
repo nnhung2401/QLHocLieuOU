@@ -15,6 +15,7 @@ from rest_framework.test import APIClient
 
 from .admin import admin_site
 from .models import Enrollment, OnlineClass, Payment, PaymentEvent, Subject, User
+from .payments import SANDBOX
 from .test_oauth import CLIENTS, Scenario, person
 
 
@@ -22,7 +23,7 @@ IPN = "/api/payments/vnpay/ipn/"
 RETURN = "/api/payments/vnpay/return/"
 
 
-@override_settings(OAUTH_CLIENTS=CLIENTS, VNPAY_TMN_CODE="TEST0001",
+@override_settings(OAUTH_CLIENTS=CLIENTS, VNPAY_TMN_CODE="TEST0001", VNPAY_PAYMENT_URL=SANDBOX,
                    VNPAY_RETURN_URL="https://testserver" + RETURN, ALLOWED_HOSTS=["testserver"])
 class PaymentTests(Scenario, TransactionTestCase):
     def setUp(self):
@@ -86,6 +87,7 @@ class PaymentTests(Scenario, TransactionTestCase):
         for data in ({"amount": 1}, {"url": "https://example.invalid"}, {"mock": True}):
             self.assertEqual(self.api.post(self.path, data, format="json").status_code, 400)
         obj = self.create()
+        self.assertEqual(urlsplit(obj["url"]).hostname, "sandbox.vnpaytest.vn")
         fields = dict(parse_qsl(urlsplit(obj["url"]).query))
         signature = fields.pop("vnp_SecureHash")
         self.assertEqual(signature, hmac.new(self.secret.encode(), urlencode(sorted(fields.items())).encode(),
@@ -124,7 +126,9 @@ class PaymentTests(Scenario, TransactionTestCase):
         self.assertEqual(self.api.post(self.path).status_code, 401)
 
     def test_missing(self):
-        for name in ("VNPAY_TMN_CODE", "VNPAY_HASH_SECRET", "VNPAY_RETURN_URL"):
+        with override_settings(VNPAY_PAYMENT_URL="https://example.invalid/paymentv2/vpcpay.html"):
+            self.assertEqual(self.api.post(self.path).status_code, 503)
+        for name in ("VNPAY_PAYMENT_URL", "VNPAY_TMN_CODE", "VNPAY_HASH_SECRET", "VNPAY_RETURN_URL"):
             with override_settings(**{name: ""}):
                 self.assertFalse(self.api.get(self.detail).json()["payment_available"])
                 self.assertEqual(self.api.post(self.path).status_code, 503)

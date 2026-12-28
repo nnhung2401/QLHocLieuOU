@@ -41,7 +41,12 @@ const Profile = ({ navigation, user, update, login, end, permission, clear, mess
     useEffect(() => {
         if (permission) {
             clear();
-            open(permission);
+            const { scope, target } = permission;
+            if (!target || !authorized(scope)) open(scope);
+            else if (target.material || target.filters)
+                navigation.navigate("Materials", { ...target, id: target.material, scope });
+            else if (scope === "study.write") navigation.navigate("Dashboard", { enrollment: target.enrollment });
+            else navigation.navigate("Classes", { ...target, scope });
         }
     }, [permission]);
 

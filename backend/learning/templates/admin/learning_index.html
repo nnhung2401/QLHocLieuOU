@@ -1,0 +1,5 @@
+{% extends "admin/index.html" %}
+{% block content %}
+{% if can_report %}<p><a href="{% url 'admin:stats' %}">Thống kê học liệu và xuất CSV</a></p>{% endif %}
+{{ block.super }}
+{% endblock %}

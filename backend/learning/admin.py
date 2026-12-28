@@ -8,7 +8,8 @@ from django.contrib.auth.forms import UserCreationForm
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.http import HttpResponseForbidden
-from django.urls import reverse
+from django.urls import path, reverse
+from django.views.decorators.http import require_GET
 from django.utils import timezone
 from django.utils.html import format_html
 
@@ -19,6 +20,7 @@ from .models import Payment, PaymentEvent
 from .models import Feedback, Quiz, QuizAttempt, StudySession
 from .models import Conversation, ForumPost, MaterialPost, Message
 from .models import ClassMaterial, Enrollment, Level, LoginLink, Material, OnlineClass, Subject, Topic, User
+from .stats import report
 from .oauth import has_active_app_session, lock_user, revoke_all
 
 
@@ -36,6 +38,29 @@ class AdminLoginForm(AdminAuthenticationForm):
 class LearningAdminSite(admin.AdminSite):
     login_form = AdminLoginForm
     site_header = "Quản trị Quản Lý Học Liệu Số"
+
+    index_template = "admin/learning_index.html"
+
+    def can_report(self, request):
+        return self.has_permission(request) and request.user.has_perms([
+            "learning.view_user", "learning.view_payment", "learning.view_enrollment",
+            "learning.view_studysession", "learning.view_onlineclass", "learning.view_material",
+        ])
+
+    def index(self, request, extra_context=None):
+        return super().index(request, {**(extra_context or {}), "can_report": self.can_report(request)})
+
+    def get_urls(self):
+        view = self.admin_view(require_GET(self.stats_view))
+        return [
+            path("stats/", view, name="stats"),
+            path("stats/export/", view, {"export": True}, name="stats_export"),
+        ] + super().get_urls()
+
+    def stats_view(self, request, export=False):
+        if not self.can_report(request):
+            return HttpResponseForbidden()
+        return report(request, self, export)
 
     def login(self, request, extra_context=None):
         if has_active_app_session(request):

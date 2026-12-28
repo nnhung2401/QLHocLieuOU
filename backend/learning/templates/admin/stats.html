@@ -1,0 +1,67 @@
+{% extends "admin/base_site.html" %}
+{% load static l10n %}
+{% block extrastyle %}{{ block.super }}
+<style>
+#stats {max-width:1180px;margin:auto;min-width:0}
+#stats section,#stats form {background:var(--darkened-bg);padding:16px;margin:14px 0;border-radius:6px}
+#stats form,.metrics,.actions {display:flex;flex-wrap:wrap;gap:14px;align-items:flex-end}
+#stats label {display:block;font-weight:600;margin-bottom:4px}
+#stats input,#stats select {max-width:100%;width:100%;box-sizing:border-box;min-height:36px}
+#stats .actions {flex-basis:100%;align-items:center}
+#stats .actions input {width:auto}
+#stats .metrics strong {font-size:1.4rem;display:block}
+#stats .metrics {gap:18px 34px}
+#stats .plot {height:265px;position:relative}
+#stats .scroll {overflow-x:auto}
+#stats table {width:100%;white-space:nowrap}
+#stats td,#stats th {text-align:right;vertical-align:middle;padding:10px}
+#stats .errorlist {max-width:260px}
+#stats .help {color:var(--body-quiet-color);font-size:.86rem}
+#stats nav {display:flex;gap:16px;justify-content:center;padding:16px}
+#stats .button {padding:10px 14px}
+@media(max-width:720px){#content,#content-main,.main,.content{min-width:0}#stats form>div{width:100%}#stats section,#stats form{padding:10px}}
+</style>
+{% endblock %}
+{% block breadcrumbs %}<div class="breadcrumbs"><a href="{% url 'admin:index' %}">Quản trị</a> › Thống kê</div>{% endblock %}
+{% block content %}
+<div id="stats">
+<p><strong>Sandbox · Dữ liệu thử nghiệm, không phải tiền thật.</strong> Giờ Việt Nam, tính cả ngày cuối.</p>
+<form method="get" action="{% url 'admin:stats' %}">
+{% for field in form.visible_fields %}<div>{{ field.label_tag }}{{ field }}{{ field.errors }}</div>{% endfor %}
+<div class="actions"><input type="submit" class="default" value="Áp dụng"><a href="{% url 'admin:stats' %}">Đặt lại</a>
+{% if page %}<a class="button" href="{% url 'admin:stats_export' %}?{{ query }}">Xuất CSV toàn bảng</a>{% endif %}</div>
+<span class="help">Nhập dấu - cho phương thức chưa rõ. Bộ lọc này không áp dụng cho ghi danh và phiên học.</span>
+</form>
+{% if form.errors %}<div role="alert" class="errornote">Kiểm tra lại bộ lọc. {{ form.non_field_errors }}</div>{% else %}
+<p>Toàn kỳ · {{ groups.total }} sinh viên đang hoạt động trước lọc · 0 đơn: {{ groups.zero }} · 1 đơn: {{ groups.one }} · Nhiều đơn: {{ groups.many }}</p>
+<section class="metrics">
+<div>{% if table == "orders" %}Đơn tạo{% elif table == "receipts" %}Lượt thu hợp lệ{% elif table == "study" %}Lượt mở{% else %}Ghi danh{% endif %}<strong>{{ totals.n }}</strong></div>
+{% if table == "receipts" %}
+<div>Tổng thu (VND)<strong>{{ totals.money|floatformat:"0g" }}</strong></div>
+<div>Cần đối soát<strong>{{ totals.review }}</strong></div><div>Đối soát (VND)<strong>{{ totals.pending|floatformat:"0g" }}</strong></div>
+<div>Chưa rõ phương thức<strong>{{ totals.unknown }}</strong></div>
+{% elif table != "orders" %}<div>Sinh viên phân biệt<strong>{{ totals.people }}</strong></div>
+{% if table == "study" %}<div>Học liệu phân biệt<strong>{{ totals.materials }}</strong></div><div>Giây hoạt động<strong>{{ totals.seconds|floatformat:"0g" }}</strong></div>{% endif %}
+{% endif %}
+</section>
+{% if table == "receipts" %}<p>Theo ngày thu. Dẫn đầu theo lượt: {{ leaders|join:", "|default:"Chưa có" }}. Tỷ lệ = lượt thu đã rõ của dòng / {{ known }} lượt có phương thức trong bộ lọc. Để trống khi không xác định.</p>
+{% elif table == "orders" %}<p>Theo ngày tạo đơn và trạng thái hiện tại.</p>
+{% elif table == "study" %}<p>Phiên thuộc ngày mở. Số phân biệt được tính lại trên toàn kỳ.</p>{% endif %}
+{% if rows %}
+<section><h2>{{ chart.title }} · số lượt theo dòng trên trang</h2>
+<div class="plot"><canvas id="trend" role="img" aria-label="Số lượt từng dòng, xem bảng bên dưới"></canvas></div></section>
+{{ chart|json_script:"series" }}
+<script defer src="{% static 'learning/chart.umd.min.js' %}"></script>
+<script defer src="{% static 'learning/stats.js' %}"></script>
+{% endif %}
+<div class="scroll" role="region" aria-label="Bảng thống kê" tabindex="0">
+<table><thead><tr><th>#</th>{% for col in columns %}<th scope="col">{{ col }}</th>{% endfor %}</tr></thead>
+<tbody>{% for row in rows %}<tr><th scope="row">{{ forloop.counter }}</th>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>
+{% empty %}<tr><td colspan="12">Không có dữ liệu phù hợp.</td></tr>{% endfor %}</tbody></table>
+</div>
+<nav>{% if page.has_previous %}<a href="?{{ query }}&amp;page={{ page.previous_page_number|unlocalize }}">Trước</a>{% endif %}
+Trang {{ page.number }} / {{ page.paginator.num_pages }} · {{ page.paginator.count }} dòng
+{% if page.has_next %}<a href="?{{ query }}&amp;page={{ page.next_page_number|unlocalize }}">Sau</a>{% endif %}</nav>
+{% endif %}
+</div>
+{% endblock %}

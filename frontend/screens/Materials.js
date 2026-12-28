@@ -43,14 +43,21 @@ const Materials = ({ route, user, navigation, login, end, message }) => {
         setCourse(null);
         filter({});
     };
-    const detail = (id, courseId) => run(async () => {
+    const request = scope => login(scope, { material: item?.id, course, filters, mine });
+    const detail = (id, courseId, target) => run(async () => {
         const result = await libraryRequest(path(id), "get", null, { course_id: courseId });
         setItem(result.data);
         setCourse(courseId);
+        if (target?.scope?.startsWith("discussion.") && (courseId || result.data.access === "OPEN"))
+            navigation.push("Discussion", { course: courseId, material: result.data, kind: target.kind });
         setChoice(null);
     });
     useEffect(() => {
-        if (route.params?.id) detail(route.params.id, route.params.course);
+        if (route.params?.filters) {
+            setFilters(route.params.filters);
+            setMine(route.params.mine);
+        }
+        if (route.params?.id) detail(route.params.id, route.params.course, route.params);
         return () => download.current?.abort();
     }, [route.params]);
 
@@ -123,17 +130,17 @@ const Materials = ({ route, user, navigation, login, end, message }) => {
                         {[item.author, item.year_as_listed, item.collection, item.subject_as_listed].filter(Boolean).join(" · ")}</Text>}
                     {!!(course || item.access === "OPEN") &&
                         <Button mode="outlined" onPress={() => authorized("discussion.read") ?
-                            navigation.push("Discussion", { course, material: item }) : login("discussion.read")}>
+                            navigation.push("Discussion", { course, material: item }) : request("discussion.read")}>
                             {authorized("discussion.read") ? "Trao đổi học liệu" : "Xin quyền đọc trao đổi"}</Button>}
                     {!!item.description && <Text style={local.text}>{item.description}</Text>}
                     {item.has_cover ? <Button onPress={() => open(true)}>Xem bìa</Button> : <Text>Chưa có ảnh bìa</Text>}
                     {web && item.has_file && item.type === "VIDEO" && user.role === "STUDENT" &&
-                        !authorized("study.write") && <Button onPress={() => login("study.write")}>Xin quyền ghi nhận học tập</Button>}
+                        !authorized("study.write") && <Button onPress={() => request("study.write")}>Xin quyền ghi nhận học tập</Button>}
                     {video ? <Video url={path(item.id) + "content/"} course={course} /> :
                         (item.has_file || item.has_link) && <Button mode="outlined" onPress={() => open(false)}>
                             {item.has_file ? "Mở tệp" : "Mở trang nguồn"}</Button>}
                     {item.editable && !authorized("material.write") &&
-                        <Button onPress={() => login("material.write")}>Xin quyền chỉnh sửa</Button>}
+                        <Button onPress={() => request("material.write")}>Xin quyền chỉnh sửa</Button>}
                     {item.editable && authorized("material.write") && <>
                         {item.source !== "OU" && <Button onPress={edit}>Sửa học liệu</Button>}
                         {confirm ? <>
@@ -150,7 +157,7 @@ const Materials = ({ route, user, navigation, login, end, message }) => {
                     {lecturer && <Button mode="outlined" onPress={() => { reset(); setMine(!mine); }}>
                         {mine ? "Khám phá học liệu" : "Học liệu của tôi"}</Button>}
                     {mine ? <Button mode="contained" buttonColor="#061454" disabled={busy}
-                        onPress={() => authorized("material.write") ? edit() : login("material.write")}>
+                        onPress={() => authorized("material.write") ? edit() : request("material.write")}>
                         {authorized("material.write") ? "Thêm học liệu" : "Xin quyền quản lý"}</Button> : <>
                         <TextInput mode="outlined" accessibilityLabel="Tìm học liệu" label="Tìm học liệu"
                             value={filters.q || ""} onChangeText={q => { setChoice(null); filter({ q }); }} />
@@ -169,7 +176,7 @@ const Materials = ({ route, user, navigation, login, end, message }) => {
                             {catalog.next && <Button onPress={loadMore}>Tải thêm lớp</Button>}
                             {authorized("class.read") ? <Choices label="Lớp" items={catalog.courses} value={filters.course_id}
                                 choose={course_id => { setChoice(null); filter({ course_id }); }} /> :
-                                <Button onPress={() => login("class.read")}>Cấp quyền xem lớp</Button>}
+                                <Button onPress={() => request("class.read")}>Cấp quyền xem lớp</Button>}
                         </>}
                     </>}
                     {list.page?.results.map(row => <View key={row.id} style={local.entry}>

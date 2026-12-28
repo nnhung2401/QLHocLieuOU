@@ -150,6 +150,7 @@ OAUTH2_PROVIDER = {
     "DEFAULT_SCOPES": ["profile.read"],
 }
 
+VNPAY_PAYMENT_URL = os.getenv("EXPO_PUBLIC_VNPAY_PAYMENT_URL", "")
 VNPAY_TMN_CODE = os.getenv("VNPAY_TMN_CODE", "")
 VNPAY_HASH_SECRET = os.getenv("VNPAY_HASH_SECRET", "")
 VNPAY_RETURN_URL = os.getenv("VNPAY_RETURN_URL", "")

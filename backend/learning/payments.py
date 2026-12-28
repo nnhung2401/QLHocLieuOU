@@ -24,13 +24,14 @@ from .permissions import DiscussionPermission
 from .views import AtomicViewSet
 
 
-GATEWAY = "https://sandbox.vnpayment.vn/paymentv2/vpcpay.html"
+SANDBOX = "https://sandbox.vnpaytest.vn/paymentv2/vpcpay.html"
 DATE_FORMAT = "%Y%m%d%H%M%S"
 LIFETIME = timedelta(minutes=15)
 
 
 def configured():
-    return (re.fullmatch("[A-Za-z0-9]{8}", settings.VNPAY_TMN_CODE)
+    return (settings.VNPAY_PAYMENT_URL == SANDBOX
+            and re.fullmatch("[A-Za-z0-9]{8}", settings.VNPAY_TMN_CODE)
             and settings.VNPAY_HASH_SECRET.strip()
             and re.fullmatch(r"https://[a-zA-Z0-9.-]+/api/payments/vnpay/return/", settings.VNPAY_RETURN_URL)
             and len(settings.VNPAY_RETURN_URL) <= 255
@@ -52,7 +53,7 @@ def checkout(order, address):
         "vnp_IpAddr": address, "vnp_CreateDate": created.strftime(DATE_FORMAT),
         "vnp_ExpireDate": (created + LIFETIME).strftime(DATE_FORMAT),
     }
-    return GATEWAY + "?" + urlencode(sorted(fields.items())) + "&vnp_SecureHash=" + checksum(fields)
+    return settings.VNPAY_PAYMENT_URL + "?" + urlencode(sorted(fields.items())) + "&vnp_SecureHash=" + checksum(fields)
 
 
 class PaymentSerializer(serializers.ModelSerializer):

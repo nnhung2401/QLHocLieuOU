@@ -45,13 +45,13 @@ const App = () => {
         }
     };
 
-    const login = async scope => {
+    const login = async (scope, target) => {
         if (busy || processing.current || opening.current) return;
         opening.current = true;
         setBusy(true);
         setMessage("");
         try {
-            if (scope) await Auth.askPermission(scope);
+            if (scope) await Auth.askPermission(scope, target);
             else await Auth.authorize();
         } catch {
             setMessage("Không thể mở trang đăng nhập. Vui lòng thử lại.");
@@ -102,7 +102,7 @@ const App = () => {
                     const result = await Auth.finishLogin(url);
                     setRetry(false);
                     setUser(result.user);
-                    setPermission(result.permission);
+                    setPermission(result.permission ? { scope: result.permission, target: result.target } : null);
                     setMessage("");
                 } else {
                     const profile = await Auth.restore();

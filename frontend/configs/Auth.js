@@ -20,7 +20,7 @@ const savePending = async value => {
     else await SecureStore.deleteItemAsync(pendingKey);
 };
 
-export const authorize = async (permission, owner, label) => {
+export const authorize = async (permission, owner, label, target) => {
     if (refreshing) await refreshing;
     const version = generation;
     if (!ready) throw new Error("Chưa có kết nối đăng nhập.");
@@ -55,7 +55,7 @@ export const authorize = async (permission, owner, label) => {
     if (version !== generation) throw new Error("Phiên đã kết thúc.");
     await savePending({
         clientId, redirectUri, state: request.state, verifier: request.codeVerifier,
-        time: Date.now(), permission, owner, label, previous
+        time: Date.now(), permission, owner, label, previous, target
     });
     if (web) {
         sessionStorage.setItem("qlhs.attempt", "1");
@@ -185,7 +185,7 @@ export const finishLogin = async url => {
     if (refreshing) await refreshing;
     const { token, request } = await exchange(url);
     const user = await accept(token, request, version);
-    return { user, permission: request.permission };
+    return { user, permission: request.permission, target: request.target };
 };
 
 const rotate = async () => {
@@ -230,7 +230,7 @@ export const restore = async () => {
     return null;
 };
 
-export const askPermission = permission => authorize(permission, session.owner, session.label);
+export const askPermission = (permission, target) => authorize(permission, session.owner, session.label, target);
 
 export const readProfile = async () => {
     if (!session || sessionChanged()) throw new Error("Phiên đã thay đổi.");

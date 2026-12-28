@@ -152,10 +152,11 @@ const Posts = ({ kind, course, material, lecturer, write, end, parent, thread })
 const Discussion = ({ user, route, navigation, end, login }) => {
     const { course, material, title } = route.params;
     const kinds = material ? ["NOTE", "COMMENT", "QUESTION"] : ["ROOM", "FORUM"];
-    const [kind, setKind] = useState(kinds[0]);
+    const [kind, setKind] = useState(kinds.includes(route.params.kind) ? route.params.kind : kinds[0]);
     const drafts = useRef({});
     const [room, open] = useState(null);
     const [parent, thread] = useState(null);
+    const request = () => login("discussion.write", { course, material: material?.id, kind });
     const props = { lecturer: user.role === "LECTURER", write: authorized("discussion.write"), end };
     return <AccountScreen widePanel>
         <View style={local.body}>
@@ -163,13 +164,13 @@ const Discussion = ({ user, route, navigation, end, login }) => {
             {material && course && <Text>{material.courses.find(c => c.id === course)?.title}</Text>}
             {room ? <>
                 <Button onPress={() => open(null)}>Về danh sách phòng</Button>
-                <Chat drafts={drafts.current} room={room} end={end} login={login} />
+                <Chat drafts={drafts.current} room={room} end={end} login={request} />
             </> : <>
                 <View style={local.row}>
                     {kinds.map(k => <Button key={k} mode={kind === k ? "contained" : "outlined"} buttonColor={kind === k ? "#061454" : undefined}
                         onPress={() => { setKind(k); thread(null); }}>{labels[k]}</Button>)}
                 </View>
-                {!props.write && <Button onPress={() => login("discussion.write")}>Xin quyền viết trao đổi</Button>}
+                {!props.write && <Button onPress={request}>Xin quyền viết trao đổi</Button>}
                 {kind === "ROOM" ? <Rooms {...props} url={"/classes/" + course + "/conversations/"} open={open} /> :
                     <Posts {...props} key={kind + (parent?.id || "")} kind={kind} parent={parent} thread={thread}
                         material={material} course={course} />}

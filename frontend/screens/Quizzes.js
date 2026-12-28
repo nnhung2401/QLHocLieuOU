@@ -137,7 +137,7 @@ const Quizzes = ({ route, user, navigation, end, login }) => {
                     show={value => { show(value); scroll.current?.scrollTo({ y: 0, animated: false }); }} /> :
                 <>
                     {teacher && <Button mode="contained" buttonColor="#061454" disabled={busy}
-                        onPress={() => write ? prepare() : login("quiz.write")}>
+                        onPress={() => write ? prepare() : login("quiz.write", { course })}>
                         {write ? "Tạo đề" : "Xin quyền quản lý đề"}</Button>}
                     {list.page?.results.map(q => <View key={q.id} style={local.entry}>
                         <Text style={local.label}>{q.title}</Text>

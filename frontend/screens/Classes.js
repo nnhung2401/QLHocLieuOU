@@ -1,19 +1,20 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Linking, Pressable, Text, View } from "react-native";
 import { Button, TextInput } from "react-native-paper";
 import AccountScreen from "../components/AccountScreen";
 import { Choices, formFile, local, Pager, pickFile, useLibrary, useList } from "../components/Library";
 import { Fade } from "../components/Progress";
-import { endpoints, web } from "../configs/Apis";
+import { endpoints, paymentUrl, web } from "../configs/Apis";
 import { authorized, libraryRequest, openPrivate } from "../configs/Auth";
 import styles from "../styles/Styles";
 
+const canPay = item => item.payment_available && /^https:\/\/sandbox\.[a-z0-9.-]+\/paymentv2\/vpcpay\.html$/.test(paymentUrl);
 const path = id => endpoints.classes + id + "/";
 const price = fee => Number(fee) ? Number(fee).toLocaleString("vi-VN") + " VNĐ" : "Miễn phí";
 const status = row => !row.active ? "Đã ngừng" : row.status === "PENDING" ? "Chờ thanh toán" :
     row.status === "ACTIVE" ? "Đã tham gia" : "";
 
-const Classes = ({ user, navigation, login, end, message }) => {
+const Classes = ({ user, route: screen, navigation, login, end, message }) => {
     const lecturer = user.role === "LECTURER";
     const quizScope = lecturer ? "quiz.read" : "quiz.attempt";
     const [mine, setMine] = useState(lecturer || authorized("payment.read"));
@@ -33,7 +34,8 @@ const Classes = ({ user, navigation, login, end, message }) => {
     const list = useList(endpoints.classes, { page: number, mine: mine ? 1 : 0 }, !item && !draft);
     const documents = useList(endpoints.materials, { q: search, page, subject_id: item?.subject_id }, !!route);
 
-    const detail = async id => {
+    const request = scope => login(scope, { course: item?.id, mine, number });
+    const detail = async (id, target) => {
         const response = await libraryRequest(path(id));
         const payment = response.data.payment_id;
         setOrder(payment ? (await libraryRequest("/payments/" + payment + "/")).data : null);
@@ -43,20 +45,37 @@ const Classes = ({ user, navigation, login, end, message }) => {
         setRoute(null);
         setConfirm("");
         setDraft(null);
+        const row = response.data;
+        if (!target || !row.active || !(row.editable || row.status === "ACTIVE")) return;
+        const params = { course: id, title: row.title };
+        if (target.scope.startsWith("discussion."))
+            navigation.push("Discussion", { ...params, kind: target.kind });
+        else if (target.scope.startsWith("quiz."))
+            navigation.push("Quizzes", { ...params, subject: row.subject_id });
+        else if (row.editable && ["progress.read", "feedback.write"].includes(target.scope))
+            navigation.push("Dashboard", { ...params, enrollment: target.enrollment });
     };
+    useEffect(() => {
+        const target = screen.params;
+        if (!target?.course || !authorized(target.scope)) return;
+        setMine(target.mine ?? lecturer);
+        setNumber(target.number || 1);
+        run(() => detail(target.course, target));
+    }, [screen.params]);
+
     const pay = () => run(async () => {
         setConfirm("");
         setNotice("");
         check(true);
         const { data } = await libraryRequest("/enrollments/" + item.enrollment_id + "/payments/", "post", {});
         if (!data.url || data.needs_review) return detail(item.id);
-        if (!data.url.startsWith("https://sandbox.vnpayment.vn/paymentv2/vpcpay.html?"))
+        if (!paymentUrl || !data.url.startsWith(paymentUrl + "?"))
             throw new Error("Địa chỉ thanh toán không hợp lệ.");
         if (web) window.location.assign(data.url);
         else await Linking.openURL(data.url);
     });
     const edit = () => run(async () => {
-        if (!authorized("class.write")) return login("class.write");
+        if (!authorized("class.write")) return request("class.write");
         setSubjects((await libraryRequest(endpoints.subjects)).data);
         setDraft(item || { title: "", description: "", fee: "0" });
         setNotice("");
@@ -162,16 +181,16 @@ const Classes = ({ user, navigation, login, end, message }) => {
                     }}>Quản lý lộ trình</Button>
                     <Button textColor="#A01524" onPress={() => setConfirm("toggle")}>
                         {item.active ? "Ngừng lớp" : "Mở lại lớp"}</Button>
-                </> : <Button onPress={() => login("class.write")}>Xin quyền quản lý lớp</Button> :
+                </> : <Button onPress={() => request("class.write")}>Xin quyền quản lý lớp</Button> :
                     !item.status && <Button mode="contained" buttonColor="#061454" onPress={() =>
-                        authorized("class.enroll") ? setConfirm("enroll") : login("class.enroll")}>
+                        authorized("class.enroll") ? setConfirm("enroll") : request("class.enroll")}>
                         {authorized("class.enroll") ? "Ghi danh" : "Xin quyền ghi danh"}</Button>}
                 {!!item.status && Number(item.fee) > 0 && !item.editable && <>
                     <Text style={local.label}>Thanh toán thử nghiệm – Không sử dụng tiền thật</Text>
                     {order && <Fade key={order.id + order.status + order.needs_review}>
                         <Text style={local.text}>Mã đơn · {order.order_ref}</Text>
                         <Text style={local.label} accessibilityLiveRegion="polite">
-                            {order.needs_review || order.expired ? "Cần đối soát. Không thanh toán lại." :
+                            {order.needs_review || order.expired ? "Cần đối soát. Không thanh toán lại. Hãy kiểm tra lại trạng thái." :
                                 order.status === "SUCCESS" ? "Thanh toán thành công" :
                                 order.status === "CANCELLED" ? "Đã hủy giao dịch" :
                                 order.status === "FAILED" ? "Thanh toán thất bại" : "Đang xác minh giao dịch"}
@@ -181,11 +200,11 @@ const Classes = ({ user, navigation, login, end, message }) => {
                     {checking && <Text accessibilityLiveRegion="polite">{busy ? "Đang chuyển đến VNPAY…" :
                         "Chưa xác nhận được kết quả. Vui lòng kiểm tra lại."}</Text>}
                     <Button mode="outlined" disabled={busy} onPress={() => authorized("payment.read") ?
-                        run(() => detail(item.id)) : login("payment.read")}>
+                        run(() => detail(item.id)) : request("payment.read")}>
                         {authorized("payment.read") ? "Kiểm tra lại" : "Tra cứu thanh toán"}</Button>
-                    {item.status === "PENDING" && !item.payment_available &&
+                    {item.status === "PENDING" && !canPay(item) &&
                         <Text>Thanh toán thử nghiệm hiện chưa mở. Ghi danh vẫn đang chờ.</Text>}
-                    {item.status === "PENDING" && item.payment_available && !checking && !order?.expired && !order?.needs_review &&
+                    {item.status === "PENDING" && canPay(item) && !checking && !order?.expired && !order?.needs_review &&
                         order?.status !== "SUCCESS" && (confirm === "pay" ? <>
                             <Text style={local.label}>Xác nhận học phí · {item.title}</Text>
                             <Text>Phương thức · VNPAY</Text>
@@ -193,20 +212,20 @@ const Classes = ({ user, navigation, login, end, message }) => {
                             <Button mode="contained" buttonColor="#061454" disabled={busy} onPress={pay}>Tiếp tục đến VNPAY</Button>
                             <Button disabled={busy} onPress={() => setConfirm("")}>Quay lại</Button>
                         </> : <Button mode="contained" buttonColor="#061454" disabled={busy}
-                            onPress={() => authorized("payment.write") ? setConfirm("pay") : login("payment.write")}>
+                            onPress={() => authorized("payment.write") ? setConfirm("pay") : request("payment.write")}>
                             {!authorized("payment.write") ? "Xin quyền thanh toán" :
                                 order?.status === "PENDING" ? "Tiếp tục đơn đang chờ" : "Thanh toán học phí"}</Button>)}
                 </>}
                 {item.active && (item.editable || item.status === "ACTIVE") &&
                     <Button mode="outlined" onPress={() => authorized("discussion.read") ?
-                        navigation.push("Discussion", { course: item.id, title: item.title }) : login("discussion.read")}>
+                        navigation.push("Discussion", { course: item.id, title: item.title }) : request("discussion.read")}>
                         {authorized("discussion.read") ? "Trao đổi trong lớp" : "Xin quyền đọc trao đổi"}</Button>}
                 {item.active && (item.editable || item.status === "ACTIVE") &&
                     <Button mode="outlined" onPress={() => authorized(quizScope) ?
                         navigation.push("Quizzes", { course: item.id, subject: item.subject_id, title: item.title }) :
-                        login(quizScope)}>{authorized(quizScope) ? "Bài kiểm tra" : "Xin quyền kiểm tra"}</Button>}
+                        request(quizScope)}>{authorized(quizScope) ? "Bài kiểm tra" : "Xin quyền kiểm tra"}</Button>}
                 {item.active && item.editable && <Button mode="outlined" onPress={() => authorized("progress.read") ?
-                    navigation.push("Dashboard", { course: item.id, title: item.title }) : login("progress.read")}>
+                    navigation.push("Dashboard", { course: item.id, title: item.title }) : request("progress.read")}>
                     {authorized("progress.read") ? "Tiến độ sinh viên" : "Xin quyền xem tiến độ"}</Button>}
                 {item.active && item.materials?.map((row, index) =>
                     <Pressable key={row.material_id} style={local.entry} accessibilityRole="button"
