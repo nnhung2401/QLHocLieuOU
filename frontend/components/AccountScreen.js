@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { Image, Linking, Platform, ScrollView, StatusBar, Text, View, useWindowDimensions } from "react-native";
-import { Button } from "react-native-paper";
 import { SafeAreaView } from "react-native-safe-area-context";
 import styles from "../styles/Styles";
 

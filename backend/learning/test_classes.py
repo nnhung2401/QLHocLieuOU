@@ -8,7 +8,7 @@ from django.test import TransactionTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APIClient
 
-from .models import ClassMaterial, Enrollment, Level, Material, OnlineClass, Subject, Topic, User
+from .models import ClassMaterial, Enrollment, Level, Material, Subject, Topic, User
 from .test_materials import fixture
 from .test_oauth import CLIENTS, Scenario, person
 from .tests import image_file
