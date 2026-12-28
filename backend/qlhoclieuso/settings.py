@@ -127,6 +127,10 @@ OAUTH2_PROVIDER = {
     "REFRESH_TOKEN_REUSE_PROTECTION": True,
     "REFRESH_TOKEN_GRACE_PERIOD_SECONDS": 0,
     "SCOPES": {
+        "plan.read": "Xem lộ trình học tập hiện hành",
+        "plan.sync": "Đồng bộ tiến độ lộ trình và thông báo",
+        "notification.read": "Xem danh sách thông báo tiến độ",
+        "notification.write": "Đánh dấu đã đọc thông báo",
         "payment.read": "Xem thanh toán của mình",
         "payment.write": "Khởi tạo thanh toán học phí",
         "study.read": "Xem quá trình học của mình",

@@ -1,13 +1,15 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter, SimpleRouter
 
-from . import oauth, payments, study, views
+from . import oauth, payments, plans, study, views
 
 router = DefaultRouter()
 router.include_format_suffixes = False
 router.register("users", views.UserViewSet)
 
 catalog = SimpleRouter()
+catalog.register("", plans.PlanViewSet, basename="plan")
+catalog.register("notifications", plans.NotificationViewSet, basename="notification")
 catalog.register("", payments.PaymentViewSet, basename="payment")
 catalog.register("", study.StudyViewSet, basename="study")
 catalog.register("", views.QuizViewSet, basename="quiz")
