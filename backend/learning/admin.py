@@ -12,7 +12,8 @@ from django.utils.html import format_html
 
 from oauth2_provider.models import Application, AccessToken, Grant, RefreshToken
 
-from .models import LoginLink, User
+from .material_files import cleanup
+from .models import Level, LoginLink, Material, Subject, Topic, User
 from .oauth import has_active_app_session, lock_user, revoke_all
 
 
@@ -101,8 +102,8 @@ class AccountAdmin(UserAdmin):
             kwargs["widget"] = forms.CheckboxSelectMultiple
             kwargs["queryset"] = db_field.remote_field.model.objects.filter(
                 content_type__app_label="learning",
-                content_type__model="user",
-                codename__in=("view_user", "add_user", "change_user"),
+                codename__in=[f"{action}_{model}" for action in ("view", "add", "change")
+                              for model in ("user", "subject", "topic", "level", "material")],
             )
         return super().formfield_for_manytomany(db_field, request, **kwargs)
 
@@ -154,3 +155,77 @@ class ApplicationAdmin(admin.ModelAdmin):
     def delete_model(self, request, obj):
         self.check_active(obj.pk)
         super().delete_model(request, obj)
+
+
+@admin.register(Subject, Level, site=admin_site)
+class CatalogAdmin(admin.ModelAdmin):
+    list_display = ["id", "name", "active"]
+    search_fields = ["name"]
+    list_filter = ["active"]
+    ordering = ["name"]
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def get_queryset(self, request):
+        query = super().get_queryset(request)
+        return query.select_for_update() if request.method == "POST" else query
+
+
+@admin.register(Topic, site=admin_site)
+class TopicAdmin(CatalogAdmin):
+    list_display = ["id", "name", "subject", "active"]
+    list_filter = ["active", "subject"]
+    list_select_related = ["subject"]
+
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        kwargs["queryset"] = Subject.objects.filter(active=True)
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
+
+class MaterialForm(forms.ModelForm):
+    class Meta:
+        model = Material
+        fields = "__all__"
+        widgets = {"file": forms.FileInput, "cover": forms.FileInput}
+
+
+@admin.register(Material, site=admin_site)
+class MaterialAdmin(CatalogAdmin):
+    form = MaterialForm
+    list_display = ["id", "title", "owner", "topic", "level", "type", "access", "active"]
+    list_select_related = ["owner", "topic__subject", "level"]
+    list_filter = ["active", "type", "access", "level"]
+    ordering = ["-id"]
+    search_fields = ["title", "record_id", "owner__username"]
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = ["created_at", "updated_at"]
+        if obj:
+            fields.extend(["source", "record_id"])
+        return fields
+
+    def get_exclude(self, request, obj=None):
+        if obj and not self.has_change_permission(request, obj):
+            return ["file", "cover"]
+        return super().get_exclude(request, obj)
+
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == "owner":
+            kwargs["queryset"] = User.objects.filter(is_active=True, role__in=[User.LECTURER, User.ADMIN])
+        elif db_field.name == "topic":
+            kwargs["queryset"] = Topic.objects.select_related("subject").filter(active=True, subject__active=True)
+        else:
+            kwargs["queryset"] = Level.objects.filter(active=True)
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
+    def save_model(self, request, obj, form, change):
+        request.saved_material = obj
+        super().save_model(request, obj, form, change)
+
+    def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
+        try:
+            return super().changeform_view(request, object_id, form_url, extra_context)
+        except Exception:
+            cleanup(getattr(getattr(request, "saved_material", None), "new_files", []))
+            raise

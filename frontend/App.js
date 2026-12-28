@@ -4,6 +4,7 @@ import { NavigationContainer } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { web } from "./configs/Apis";
 import * as Auth from "./configs/Auth";
+import Materials from "./screens/Materials";
 import Login from "./screens/User/Login";
 import Register from "./screens/User/Register";
 import Profile from "./screens/User/Profile";
@@ -153,6 +154,9 @@ const App = () => {
                     <Stack.Screen name="Profile" options={{ title: "Hồ sơ | Học liệu số" }}>
                         {props => <Profile {...props} user={user} update={setUser} login={login} end={end}
                             permission={permission} clear={() => setPermission(null)} message={message} busy={busy} />}
+                    </Stack.Screen>
+                    <Stack.Screen name="Materials" options={{ title: "Quản lý học liệu | Học liệu số" }}>
+                        {props => <Materials {...props} user={user} login={login} end={end} message={message} />}
                     </Stack.Screen>
                     <Stack.Screen name="ChangePassword" options={{ title: "Đổi mật khẩu | Học liệu số" }}>
                         {props => <ChangePassword {...props} end={end} />}

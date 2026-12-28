@@ -13,6 +13,9 @@
             <button class="primary" disabled>Đăng xuất</button>
         </form>
         <script>
+            window.addEventListener("pageshow", event => {
+                if (event.persisted) location.replace("/app/");
+            });
             const label = location.hash.slice(1);
             history.replaceState(null, "", location.pathname);
             if (label) {

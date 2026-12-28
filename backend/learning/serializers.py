@@ -1,3 +1,7 @@
+import logging
+import re
+import uuid
+
 import cloudinary
 from cloudinary import uploader
 from cloudinary.exceptions import Error
@@ -8,7 +12,7 @@ from PIL import Image
 from rest_framework import serializers
 from rest_framework.exceptions import APIException
 
-from .models import User
+from .models import Level, Material, Topic, User
 
 
 class AvatarUploadError(APIException):
@@ -22,7 +26,7 @@ def upload_avatar(avatar):
         raise AvatarUploadError()
     try:
         image = uploader.upload_resource(
-            avatar, asset_folder="qlhs-avatars", overwrite=False,
+            avatar, public_id="qlhs_avatar_" + uuid.uuid4().hex, asset_folder="qlhs-avatars", overwrite=False,
             use_filename=False, use_filename_as_display_name=False, timeout=15,
         )
     except (Error, OSError, ValueError, KeyError):
@@ -31,6 +35,18 @@ def upload_avatar(avatar):
     if not image or not image.public_id or not image.type or not image.resource_type:
         raise AvatarUploadError()
     return image
+
+
+def remove_previous(image):
+    if not image or image.type != "upload" or image.resource_type != "image":
+        return
+    if not re.fullmatch(r"qlhs_avatar_[0-9a-f]{32}", image.public_id or ""):
+        return
+    try:
+        if not User.objects.filter(avatar__contains=image.public_id).exists():
+            discard_upload(image)
+    except (DatabaseError, AvatarUploadError):
+        logging.getLogger(__name__).warning("Cần kiểm tra ảnh cũ sau khi lưu hồ sơ.")
 
 
 def discard_upload(image):
@@ -160,3 +176,66 @@ class UserSerializer(ProfileSerializer):
                 raise serializers.ValidationError({"username": "Tên đăng nhập đã tồn tại."})
             raise APIException("Chưa thể lưu tài khoản. Vui lòng thử lại.") from None
         return user
+
+
+class CatalogSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    subject_id = serializers.IntegerField(required=False)
+
+
+class MaterialSerializer(serializers.ModelSerializer):
+    subject_id = serializers.IntegerField(source="topic.subject_id", default=None)
+    subject = serializers.CharField(source="topic.subject.name", default="")
+    topic = serializers.CharField(source="topic.name", default="")
+    level = serializers.CharField(source="level.name", default="")
+    editable = serializers.SerializerMethodField()
+    has_file = serializers.SerializerMethodField()
+    has_link = serializers.SerializerMethodField()
+    has_cover = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Material
+        fields = ["id", "title", "type", "access", "subject_id", "subject", "topic_id", "topic",
+                  "level_id", "level", "description", "editable", "has_file", "has_link", "has_cover",
+                  "source", "record_id", "author", "collection", "year_as_listed", "subject_as_listed"]
+
+    def get_editable(self, obj):
+        user = self.context["request"].user
+        return user.role == User.LECTURER and obj.owner_id == user.pk
+
+    def get_has_file(self, obj):
+        return bool(obj.file)
+
+    def get_has_link(self, obj):
+        return bool(obj.external_url)
+
+    def get_has_cover(self, obj):
+        return bool(obj.cover)
+
+
+class MaterialWriteSerializer(serializers.ModelSerializer):
+    topic_id = serializers.PrimaryKeyRelatedField(source="topic", queryset=Topic.objects.filter(active=True, subject__active=True))
+    level_id = serializers.PrimaryKeyRelatedField(source="level", queryset=Level.objects.filter(active=True))
+    file = serializers.FileField(required=False, write_only=True)
+    cover = serializers.FileField(required=False, write_only=True)
+
+    class Meta:
+        model = Material
+        fields = ["title", "description", "type", "access", "topic_id", "level_id", "file", "cover", "external_url"]
+
+    def validate(self, attrs):
+        data = self.initial_data
+        if not attrs or set(data) - set(self.fields) or any(
+                hasattr(data, "getlist") and len(data.getlist(key)) != 1 for key in data):
+            raise serializers.ValidationError("Thiếu, thừa hoặc trùng trường.")
+        if self.instance and self.instance.source == "OU" and set(attrs) - {"topic", "level"}:
+            raise serializers.ValidationError("Chỉ được phân loại bản thư mục.")
+        obj = self.instance or Material(owner=self.context["request"].user)
+        if obj.pk and ("external_url" in attrs and obj.file or "file" in attrs and obj.external_url):
+            raise serializers.ValidationError("Tạo bản mới khi đổi nguồn.")
+        for field, value in attrs.items():
+            setattr(obj, field, value)
+        obj.clean()
+        self.material = obj
+        return attrs

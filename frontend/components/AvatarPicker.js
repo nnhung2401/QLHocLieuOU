@@ -16,7 +16,7 @@ const prepareAvatar = async asset => {
     let photo;
     try {
         photo = await context.renderAsync();
-        let format = asset.mimeType === "image/png" ? SaveFormat.PNG : SaveFormat.JPEG;
+        const format = asset.mimeType === "image/png" ? SaveFormat.PNG : SaveFormat.JPEG;
         // Ảnh quá nặng dễ hết thời gian khi VPS gửi sang Cloudinary.
         for (const [limit, compress] of [[1024, 0.92], [1024, 0.82], [720, 0.8], [512, 0.75]]) {
             if (Math.max(photo.width, photo.height) > limit) {
@@ -29,14 +29,13 @@ const prepareAvatar = async asset => {
             const blob = await response.blob();
             const size = blob.size;
             if (Platform.OS !== "web") blob.close();
-            if (size > 0 && size <= 2097152 && (size <= 160 * 1024 || limit === 512)) {
+            if (size > 0 && size <= 2097152 && (format === SaveFormat.PNG || size <= 160 * 1024 || limit === 512)) {
                 const mimeType = "image/" + format;
                 const file = Platform.OS === "web" ?
                     new File([blob], "avatar." + format, { type: mimeType }) : null;
                 return { uri: result.uri, mimeType, file };
             }
             if (Platform.OS === "web") URL.revokeObjectURL(result.uri);
-            format = SaveFormat.JPEG;
         }
     } finally {
         photo?.release();

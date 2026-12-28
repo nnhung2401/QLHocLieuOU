@@ -26,6 +26,7 @@ export const authorize = async (permission, owner, label) => {
     if (!ready) throw new Error("Chưa có kết nối đăng nhập.");
     const previous = web ? localStorage.getItem(marker) : null;
     const scopes = ["profile.read"];
+    if (permission === "material.write") scopes.push("material.read");
     if (permission) scopes.push(permission);
     const request = new AuthRequest({ clientId, redirectUri, scopes, state: Crypto.randomUUID() });
     const url = await request.makeAuthUrlAsync({ authorizationEndpoint: origin + endpoints.authorize });
@@ -232,4 +233,15 @@ export const saveChanges = async (permission, data) => {
         await Apis.patch(endpoints.profile, data, config) :
         await Apis.post(endpoints.password, data, config);
     if (current !== session || sessionChanged() || response.status !== 204) throw new Error("Chưa xác nhận được thay đổi.");
+};
+
+export const materialRequest = async (url, method = "get", data, params, responseType) => {
+    const scope = method === "get" ? "material.read" : "material.write";
+    if (!authorized(scope) || sessionChanged()) throw new Error("Hết quyền.", { cause: "reauth" });
+    const current = session;
+    const auth = headers(current.access);
+    if (data) auth["Content-Type"] = "multipart/form-data";
+    const result = await Apis({ url, method, data, params, responseType, headers: auth, timeout: 90000 });
+    if (current !== session || sessionChanged()) throw new Error("Phiên đã đổi.", { cause: "reauth" });
+    return result;
 };

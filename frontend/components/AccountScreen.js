@@ -6,7 +6,7 @@ import styles from "../styles/Styles";
 
 const library = "https://thuvien.ou.edu.vn/";
 
-const AccountScreen = ({ children, scroll }) => {
+const AccountScreen = ({ children, scroll, widePanel }) => {
     const { width } = useWindowDimensions();
     const [linkError, setLinkError] = useState(false);
     const openLibrary = async () => {
@@ -35,7 +35,7 @@ const AccountScreen = ({ children, scroll }) => {
                 </View>
 
                 <View style={styles.main}>
-                    <View style={styles.panel}>{children}</View>
+                    <View style={[styles.panel, widePanel && { maxWidth: 800 }]}>{children}</View>
                 </View>
 
                 <View style={styles.footer}>

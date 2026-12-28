@@ -97,6 +97,7 @@ LANGUAGE_CODE = "vi"
 TIME_ZONE = "Asia/Ho_Chi_Minh"
 USE_I18N = True
 USE_TZ = True
+PRIVATE_ROOT = os.getenv("PRIVATE_ROOT", os.path.expanduser("~/qlhs-private"))
 STATIC_URL = "/static/"
 STATIC_ROOT = os.getenv("STATIC_ROOT")
 
@@ -125,6 +126,8 @@ OAUTH2_PROVIDER = {
     "REFRESH_TOKEN_REUSE_PROTECTION": True,
     "REFRESH_TOKEN_GRACE_PERIOD_SECONDS": 0,
     "SCOPES": {
+        "material.read": "Xem học liệu",
+        "material.write": "Tạo, sửa và gỡ học liệu của tôi",
         "profile.read": "Xem thông tin cá nhân",
         "profile.edit": "Sửa thông tin cá nhân",
         "password.change": "Đổi mật khẩu",

@@ -152,6 +152,8 @@ def session_label(root):
 @transaction.atomic
 def confirm_logout(request):
     user = request.user
+    if request.method == "GET" and not user.is_authenticated:
+        return render(request, "learning/logout.html", {"done": True})
     if not user.is_authenticated or not eligible(user):
         return HttpResponse("Không có phiên phù hợp để đăng xuất.", status=403)
     user = lock_user(user.pk)
