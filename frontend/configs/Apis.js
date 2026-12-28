@@ -1,0 +1,31 @@
+import axios from "axios";
+import { Platform } from "react-native";
+
+export const web = Platform.OS === "web";
+const url = process.env.EXPO_PUBLIC_API_URL;
+const local = web && (__DEV__ || process.env.EXPO_PUBLIC_LOOPBACK === "1") &&
+    window.location.protocol === "http:" &&
+    ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
+
+export const origin = web ? window.location.origin : url;
+export const connected = local || (!!origin && /^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(origin) &&
+    (!web || !url || url === origin));
+
+export const endpoints = {
+    register: "/users/",
+    profile: "/users/current-user/",
+    password: "/users/change-password/",
+    authorize: "/o/authorize/",
+    token: "/o/token/",
+    revoke: "/o/revoke_token/",
+    logout: "/accounts/logout/confirm/"
+};
+
+const Apis = axios.create({ baseURL: connected ? origin : null, timeout: 30000 });
+Apis.interceptors.request.use(config => {
+    if (!connected || config.baseURL !== origin || !Object.values(endpoints).includes(config.url))
+        throw new Error("Kết nối không được phép.");
+    return config;
+});
+
+export default Apis;

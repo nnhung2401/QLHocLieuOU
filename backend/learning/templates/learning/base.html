@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="vi">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="strict-origin">
+    <title>{% block title %}Tài khoản{% endblock %} | Học liệu số</title>
+    <style>
+        * { box-sizing: border-box }
+        body { margin: 0; font: 1rem/1.5 system-ui, sans-serif; background: #f5f7fa; color: #061454;
+               display: flex; flex-direction: column; min-height: 100vh }
+        header, footer { background: #061454; color: white; padding: 24px; text-align: center }
+        header { display: flex; justify-content: space-around; align-items: center; flex-wrap: wrap;
+                 gap: 12px; border-bottom: 3px solid #ffd42a; font-size: 1.35rem }
+        img { width: min(100%, 290px) }
+        main { width: min(90%, 440px); margin: auto; padding: 36px 0 }
+        section { background: white; border: 1px solid #dce3ed; border-radius: 12px; padding: 28px; overflow-wrap: anywhere }
+        h1 { margin: 0 0 20px; font-size: 1.5rem; text-align: center }
+        input:not([type=checkbox]), button { display: block; width: 100%; font: inherit; border: 1px solid #738097;
+            border-radius: 6px; padding: 11px; margin: 6px 0 15px; color: inherit; background: white }
+        button { font-weight: 600; cursor: pointer }
+        button.primary { background: #061454; color: white; margin-top: 20px }
+        footer a { color: #ffd42a }
+        [role=alert], .errorlist { color: #a01524 }
+    </style>
+</head>
+<body>
+<header><img src="/app/ou-logo-white.png" alt="Trường Đại học Mở Thành phố Hồ Chí Minh">
+    <strong>Hệ thống quản lý học liệu số</strong></header>
+<main><section>{% block content %}{% endblock %}</section></main>
+<footer>Trường Đại học Mở Thành phố Hồ Chí Minh<br><a href="https://thuvien.ou.edu.vn/">Thư viện OU</a></footer>
+</body>
+</html>

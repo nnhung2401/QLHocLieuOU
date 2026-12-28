@@ -6,6 +6,18 @@
       "android",
       "web"
     ],
+    "android": {
+      "package": "com.nnhung2401.qlhoclieuso",
+      "intentFilters": [{
+        "action": "VIEW",
+        "autoVerify": true,
+        "data": [{ "scheme": "https", "host": "hoclieu.nebulachat.id.vn", "path": "/android/callback/" }],
+        "category": ["BROWSABLE", "DEFAULT"]
+      }]
+    },
+    "plugins": [
+      ["expo-image-picker", { "cameraPermission": false, "microphonePermission": false }]
+    ],
     "web": {
       "favicon": "./assets/ou-logo-blue.png"
     },

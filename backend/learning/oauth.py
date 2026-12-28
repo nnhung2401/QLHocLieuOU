@@ -6,6 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 from django.conf import settings
 from django.contrib.auth import SESSION_KEY, authenticate, login
 from django.contrib.auth.views import redirect_to_login
+from django.core.signing import Signer
 from django.db import transaction
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
@@ -142,6 +143,29 @@ def end_session(session, expired=False):
     return True
 
 
+def session_label(root):
+    signer = Signer(salt="learning.logout")
+    return signer.signature(f"{root.pk}:{root.user_id}:{root.application_id}")
+
+
+@require_http_methods(["GET", "POST"])
+@transaction.atomic
+def confirm_logout(request):
+    user = request.user
+    if not user.is_authenticated or not eligible(user):
+        return HttpResponse("Không có phiên phù hợp để đăng xuất.", status=403)
+    user = lock_user(user.pk)
+    root = LoginLink.objects.select_for_update().filter(pk=request.session.get("root")).first()
+    if not valid(root, user) or not permitted(root.application):
+        return HttpResponse("Phiên đăng nhập không còn hiệu lực.", status=403)
+    if request.method == "GET":
+        return render(request, "learning/logout.html", {"app": root.application})
+    if request.POST.getlist("label") != [session_label(root)]:
+        return HttpResponse("Phiên đã thay đổi. Vui lòng kiểm tra lại tài khoản.", status=403)
+    end_session(request.session)
+    return render(request, "learning/logout.html", {"done": True})
+
+
 @require_POST
 def sign_out(request):
     if not request.user.is_authenticated or request.user.is_staff or not end_session(request.session):
@@ -164,7 +188,7 @@ class Authorize(AuthorizationView):
             end_session(request.session, expired=True)
             return redirect_to_login(request.get_full_path())
         if not app or app.pk != root.application_id:
-            return HttpResponse(status=403)
+            return render(request, "learning/conflict.html", status=403)
         if (not data.get('state') or data.get('redirect_uri') != app.redirect_uris
                 or data.get('code_challenge_method') != 'S256' or not data.get('code_challenge')):
             return HttpResponse(status=400)
@@ -271,7 +295,6 @@ def token(request):
             access.expires = root.expires
             access.save(update_fields=['expires'])
             result['expires_in'] = remaining
-            response.content = json.dumps(result)
         LoginLink.objects.create(parent=root, access=access)
     else:
         family = RefreshToken.objects.get(access_token=access, user=user, application=app).token_family
@@ -282,6 +305,8 @@ def token(request):
     if not valid(root, user, not rotating):
         transaction.set_rollback(True)
         return invalid()
+    result["session_label"] = session_label(root)
+    response.content = json.dumps(result)
     return response
 
 

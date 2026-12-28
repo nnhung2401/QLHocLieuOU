@@ -1,12 +1,7 @@
-<!doctype html>
-<html lang="vi">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Đăng nhập học liệu số</title>
-</head>
-<body>
-    <h1>Đăng nhập học liệu số</h1>
+{% extends "learning/base.html" %}
+{% block title %}Đăng nhập{% endblock %}
+{% block content %}
+    <h1>Đăng nhập</h1>
     {% if error %}<p role="alert">{{ error }}</p>{% endif %}
     <form method="post" action="{% url 'login' %}">
         {% csrf_token %}
@@ -15,7 +10,7 @@
         <p><label>Tên đăng nhập <input name="username" autocomplete="username" required></label></p>
         <p><label>Mật khẩu <input type="password" name="password" autocomplete="current-password" required></label></p>
         {% if web %}<p><label><input type="checkbox" name="remember"> Ghi nhớ đăng nhập trong 7 ngày</label></p>{% endif %}
-        <button type="submit">Đăng nhập</button>
+        <button type="submit" class="primary">Đăng nhập</button>
     </form>
-</body>
-</html>
+    <a href="/app/">Quay lại</a>
+{% endblock %}

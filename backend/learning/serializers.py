@@ -22,7 +22,8 @@ def upload_avatar(avatar):
         raise AvatarUploadError()
     try:
         image = uploader.upload_resource(
-            avatar, use_filename=False, use_filename_as_display_name=False, timeout=15,
+            avatar, asset_folder="qlhs-avatars", overwrite=False,
+            use_filename=False, use_filename_as_display_name=False, timeout=15,
         )
     except (Error, OSError, ValueError, KeyError):
         raise AvatarUploadError() from None
@@ -30,6 +31,17 @@ def upload_avatar(avatar):
     if not image or not image.public_id or not image.type or not image.resource_type:
         raise AvatarUploadError()
     return image
+
+
+def discard_upload(image):
+    # Chỉ dọn ảnh vừa được Cloudinary tạo cho lần ghi thất bại.
+    try:
+        result = uploader.destroy(image.public_id, timeout=10)
+        if result.get("result") in ("ok", "not found"):
+            return
+    except (Error, OSError, ValueError):
+        pass
+    raise AvatarUploadError("Chưa thể hoàn tất xử lý ảnh. Vui lòng liên hệ quản trị viên.") from None
 
 
 class ProfileSerializer(serializers.ModelSerializer):
@@ -57,6 +69,10 @@ class ProfileSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Ảnh đại diện không được vượt quá 2 MiB.")
         try:
             with Image.open(avatar, formats=["JPEG", "PNG"]) as image:
+                if image.width * image.height > 13_000_000:
+                    raise serializers.ValidationError("Ảnh vượt 13 triệu điểm ảnh. Vui lòng giảm độ phân giải.")
+                if avatar.content_type != Image.MIME[image.format]:
+                    raise serializers.ValidationError("Loại tệp không khớp với ảnh JPEG/PNG.")
                 image.verify()
             avatar.seek(0)
             with Image.open(avatar, formats=["JPEG", "PNG"]) as image:
@@ -106,9 +122,13 @@ class UserSerializer(ProfileSerializer):
             raise serializers.ValidationError({"detail": "Dữ liệu đăng ký không hợp lệ."})
         if "id" in data or set(data) - self.fields.keys():
             raise serializers.ValidationError({"detail": "Có trường không được phép đăng ký."})
-        if "avatar" in data and hasattr(data, "getlist"):
-            if len(data.getlist("avatar")) > 1 or data["avatar"] == "":
-                raise serializers.ValidationError({"avatar": "Chỉ gửi một tệp ảnh hoặc bỏ qua."})
+        for field in data:
+            if hasattr(data, "getlist") and len(data.getlist(field)) != 1:
+                raise serializers.ValidationError({field: "Không gửi trùng trường."})
+            if field != "avatar" and not isinstance(data[field], str):
+                raise serializers.ValidationError({field: "Vui lòng nhập văn bản."})
+        if "avatar" in data and not data["avatar"]:
+            raise serializers.ValidationError({"avatar": "Chỉ gửi một tệp ảnh hoặc bỏ qua."})
         return super().to_internal_value(data)
 
     def validate(self, attrs):
@@ -132,6 +152,8 @@ class UserSerializer(ProfileSerializer):
             with transaction.atomic():
                 user.save()
         except DatabaseError as exc:
+            if avatar:
+                discard_upload(user.avatar)
             # MySQL 1062 cũng có thể do một khóa duy nhất khác.
             if (isinstance(exc, IntegrityError) and len(exc.args) == 2
                     and exc.args[0] == 1062 and exc.args[1].endswith(("'username'", ".username'"))):

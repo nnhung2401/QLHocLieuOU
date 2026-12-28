@@ -1,0 +1,24 @@
+{% extends "learning/base.html" %}
+{% block title %}Đăng xuất{% endblock %}
+{% block content %}
+    {% if done %}
+        <h1>Đã đăng xuất</h1>
+        <a href="/app/">Về trang đăng nhập</a>
+    {% else %}
+        <h1>Xác nhận đăng xuất</h1>
+        <p>Tài khoản <strong>{{ user.username }}</strong> · {{ app.name }}</p>
+        <form method="post">
+            {% csrf_token %}
+            <input type="hidden" name="label">
+            <button class="primary" disabled>Đăng xuất</button>
+        </form>
+        <script>
+            const label = location.hash.slice(1);
+            history.replaceState(null, "", location.pathname);
+            if (label) {
+                document.querySelector('[name="label"]').value = label;
+                document.querySelector('button').disabled = false;
+            }
+        </script>
+    {% endif %}
+{% endblock %}

@@ -60,6 +60,27 @@ export default StyleSheet.create({
         borderColor: "#DCE3ED",
         borderRadius: 12
     },
+    portrait: {
+        alignSelf: "center"
+    },
+    initial: {
+        alignSelf: "center",
+        backgroundColor: "#061454",
+        color: "#FFD42A",
+        textAlign: "center",
+        width: 72,
+        lineHeight: 72,
+        borderRadius: 36,
+        fontSize: 30,
+        fontWeight: "700"
+    },
+    identity: {
+        color: "#061454",
+        textAlign: "center",
+        marginVertical: 12,
+        fontSize: 19,
+        fontWeight: "600"
+    },
     heading: {
         color: "#061454",
         fontSize: 28,
@@ -72,8 +93,10 @@ export default StyleSheet.create({
         backgroundColor: "#E1E7EF",
         borderRadius: 6
     },
-    label: {
+    disabledLabel: {
         color: "#49596D",
+    },
+    label: {
         fontSize: 16,
         lineHeight: 24,
         marginVertical: 13
@@ -83,6 +106,48 @@ export default StyleSheet.create({
         color: "#546174",
         fontSize: 15,
         lineHeight: 22,
+        textAlign: "center"
+    },
+    action: {
+        marginTop: 16,
+        borderRadius: 6
+    },
+    photos: {
+        flexDirection: "row",
+        flexWrap: "wrap",
+        justifyContent: "center",
+        alignItems: "center",
+        gap: 8
+    },
+    avatar: {
+        width: 64,
+        height: 64,
+        borderRadius: 32
+    },
+    fields: {
+        flexDirection: "row",
+        flexWrap: "wrap",
+        columnGap: 12
+    },
+    nameField: {
+        flexGrow: 1,
+        flexBasis: 164,
+        marginTop: 10
+    },
+    field: {
+        width: "100%",
+        marginTop: 10
+    },
+    input: {
+        backgroundColor: "#FFFFFF"
+    },
+    error: {
+        color: "#A01524",
+        marginTop: 12
+    },
+    success: {
+        color: "#146438",
+        marginBottom: 16,
         textAlign: "center"
     },
     footer: {

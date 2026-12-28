@@ -527,6 +527,7 @@ class RegistrationTests(TestCase):
 
     def test_avatar_and_https_after_reload(self):
         def upload(file, **options):
+            self.assertEqual(options["asset_folder"], "qlhs-avatars")
             self.assertEqual(file.tell(), 0)
             self.assertEqual(len(file.read()), file.size)
             return cloudinary.CloudinaryResource(
@@ -583,6 +584,7 @@ class RegistrationTests(TestCase):
         self.assertFalse(User.objects.exists())
 
     def test_database_errors_after_upload(self):
+        destroy = self.enterContext(patch("cloudinary.uploader.destroy", return_value={"result": "ok"}))
         configure_upload(self)
         self.upload.return_value = cloudinary.CloudinaryResource("sample", type="upload", resource_type="image")
         for key, status in [("username", 400), ("another", 500)]:
@@ -595,3 +597,35 @@ class RegistrationTests(TestCase):
                 self.assertNotIn(b"Duplicate entry", response.content)
                 self.upload.assert_called_once()
                 self.assertFalse(User.objects.exists())
+
+        self.assertEqual(destroy.call_count, 2)
+
+    def test_avatar_pixel_limit(self):
+        configure_upload(self)
+        buffer = BytesIO()
+        with Image.new("L", (4000, 3251)) as image:
+            image.save(buffer, "PNG")
+        self.assertLess(buffer.tell(), 2 * 1024 * 1024)
+        avatar = SimpleUploadedFile("large.png", buffer.getvalue(), "image/png")
+        self.assert_rejected(dict(self.data, avatar=avatar))
+        self.upload.assert_not_called()
+
+    def test_wrong_image_type(self):
+        configure_upload(self)
+        self.upload.return_value = cloudinary.CloudinaryResource("sample", type="upload", resource_type="image")
+        avatar = SimpleUploadedFile("a.png", image_file("JPEG").read(), "image/png")
+        self.assert_rejected(dict(self.data, avatar=avatar))
+
+    def test_ambiguous_input(self):
+        self.assert_rejected(dict(self.data, username=["one", "two"]))
+        self.assert_rejected(dict(self.data, first_name=123), content_type="application/json")
+
+    def test_cleanup_new_upload_only(self):
+        configure_upload(self)
+        self.upload.return_value = cloudinary.CloudinaryResource("fresh", type="upload", resource_type="image")
+        with patch("cloudinary.uploader.destroy", return_value={"result": "ok"}) as destroy:
+            with patch.object(User, "save", side_effect=IntegrityError()):
+                response = self.client.post("/users/", dict(self.data, avatar=image_file()))
+            self.assertEqual(response.status_code, 500)
+            destroy.assert_called_once_with("fresh", timeout=10)
+            self.assertFalse(User.objects.exists())

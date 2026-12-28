@@ -16,6 +16,16 @@ def required_env(name):
 SECRET_KEY = required_env("DJANGO_SECRET_KEY")
 DEBUG = False
 ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
+public_host = os.getenv("PUBLIC_HOST")
+if public_host:
+    if "*" in public_host or public_host.startswith("."):
+        raise ImproperlyConfigured("Tên miền không hợp lệ.")
+    ALLOWED_HOSTS = [public_host]
+    CSRF_TRUSTED_ORIGINS = ["https://" + public_host]
+    SECURE_SSL_REDIRECT = True
+    # Chỉ bật sau proxy tin cậy có ghi đè header này.
+    if os.getenv("TRUST_HTTPS_PROXY") == "1":
+        SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -46,6 +56,7 @@ ROOT_URLCONF = "qlhoclieuso.urls"
 TEMPLATES = [
     {
         "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "DIRS": [os.path.join(os.path.dirname(__file__), "..", "learning", "templates")],
         "APP_DIRS": True,
         "OPTIONS": {
             "context_processors": [
@@ -86,7 +97,8 @@ LANGUAGE_CODE = "vi"
 TIME_ZONE = "Asia/Ho_Chi_Minh"
 USE_I18N = True
 USE_TZ = True
-STATIC_URL = "static/"
+STATIC_URL = "/static/"
+STATIC_ROOT = os.getenv("STATIC_ROOT")
 
 
 SESSION_COOKIE_SECURE = True
@@ -101,6 +113,11 @@ OAUTH2_PROVIDER_GRANT_MODEL = "oauth2_provider.Grant"
 OAUTH2_PROVIDER_ACCESS_TOKEN_MODEL = "oauth2_provider.AccessToken"
 OAUTH2_PROVIDER = {
     "PKCE_REQUIRED": True,
+    "COMPLIANT_BCP_RFC9700_IMPLICIT_GRANT": True,
+    "COMPLIANT_BCP_RFC9700_PASSWORD_GRANT": True,
+    "COMPLIANT_BCP_RFC9700_ACCESS_TOKEN_TRANSPORT": True,
+    "ALLOWED_REDIRECT_URI_SCHEMES": ["https"] if public_host else ["http", "https"],
+    "COMPLIANT_BCP_RFC9700_REDIRECT_URI_SCHEME": bool(public_host),
     "COMPLIANT_BCP_RFC9700_PKCE_METHOD": True,
     "ACCESS_TOKEN_EXPIRE_SECONDS": 1800,
     "REFRESH_TOKEN_EXPIRE_SECONDS": 603000,  # Tính từ hạn access, tổng cộng 7 ngày.

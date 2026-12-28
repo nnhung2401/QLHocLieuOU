@@ -11,6 +11,7 @@ urlpatterns = [
     path("", include(router.urls)),
     path("accounts/login/", oauth.sign_in, name="login"),
     path("accounts/logout/", oauth.sign_out, name="logout"),
+    path("accounts/logout/confirm/", oauth.confirm_logout),
     path("o/authorize/", oauth.Authorize.as_view()),
     path("o/token/", oauth.token),
     path("o/revoke_token/", oauth.revoke),

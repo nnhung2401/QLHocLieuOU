@@ -8,7 +8,7 @@ from rest_framework.response import Response
 from .models import User
 from .oauth import revoke_all
 from .permissions import Owner
-from .serializers import PasswordSerializer, ProfileSerializer, UserSerializer, upload_avatar
+from .serializers import PasswordSerializer, ProfileSerializer, UserSerializer, discard_upload, upload_avatar
 
 
 class UserViewSet(viewsets.ViewSet, generics.CreateAPIView):
@@ -77,8 +77,12 @@ class UserViewSet(viewsets.ViewSet, generics.CreateAPIView):
                 for field, value in changes.items():
                     setattr(request.user, field, value)
                 request.user.save(update_fields=changes.keys())
-        except DatabaseError:
-            raise APIException("Chưa thể lưu hồ sơ. Vui lòng thử lại.") from None
+        except (DatabaseError, APIException) as exc:
+            if "avatar" in changes:
+                discard_upload(changes["avatar"])
+            if isinstance(exc, DatabaseError):
+                raise APIException("Chưa thể lưu hồ sơ. Vui lòng thử lại.") from None
+            raise
         return Response(status=204)
 
     @action(methods=["post"], detail=False, url_path="change-password",

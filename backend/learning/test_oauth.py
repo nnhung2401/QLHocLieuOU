@@ -992,6 +992,7 @@ class OAuthTests(Scenario, TestCase):
 @override_settings(OAUTH_CLIENTS=CLIENTS)
 class OAuthTransactionTests(Scenario, TransactionTestCase):
     def test_profile_avatar(self):
+        destroy = self.enterContext(patch("cloudinary.uploader.destroy", return_value={"result": "ok"}))
         user = person()
         token = self.issue(self.login(user), self.web, scope3)
         configure_upload(self)
@@ -1055,9 +1056,11 @@ class OAuthTransactionTests(Scenario, TransactionTestCase):
         user.refresh_from_db()
         self.assertEqual((user.first_name, user.avatar.public_id), ("Anh", "replacement"))
         self.assertEqual(upload.call_count, 5)
+        destroy.assert_called_once_with("replacement", timeout=10)
         self.assertEqual(account(token).json()["avatar"], "https://res.cloudinary.com/demo/image/upload/v2/replacement.jpg")
 
     def test_permissions_during_upload(self):
+        destroy = self.enterContext(patch("cloudinary.uploader.destroy", return_value={"result": "ok"}))
         configure_upload(self)
         for event in ["logout", "expire", "scope", "role", "lock", "root", "client"]:
             with self.subTest(event=event):
@@ -1091,6 +1094,8 @@ class OAuthTransactionTests(Scenario, TransactionTestCase):
                 user.refresh_from_db()
                 self.assertEqual(user.first_name, "")
                 self.assertFalse(user.avatar)
+                destroy.assert_called_once_with("unused", timeout=10)
+                destroy.reset_mock()
 
     def test_password_rollback(self):
         user, other = person(), person(User.LECTURER)
@@ -1401,3 +1406,62 @@ class OAuthTransactionTests(Scenario, TransactionTestCase):
             with at(after(timezone.now(), 28801)):
                 measure('prune-'+str(count), lambda: prune(user.pk))
             self.assertFalse(LoginLink.objects.filter(user=user).exists())
+
+
+@override_settings(OAUTH_CLIENTS=CLIENTS)
+class LogoutTests(Scenario, TestCase):
+    path = "/accounts/logout/confirm/"
+
+    def test_bound_session(self):
+        user = person()
+        a = self.login(user)
+        b = self.login(user)
+        token = self.issue(a, self.web)
+        other = self.issue(b, self.web)
+        second = self.issue(tab(a), self.web)
+        pending = self.ask(a, self.web)
+        data = {"label": token["session_label"]}
+        self.assertEqual(token["session_label"], second["session_label"])
+        self.assertNotEqual(token["session_label"], other["session_label"])
+        page = a.get(self.path, secure=True)
+        self.assertEqual(page.status_code, 200)
+        for value in [data["label"], token["access_token"], a.session.session_key, pending["verifier"]]:
+            self.assertNotContains(page, value)
+        self.assertEqual(a.post(self.path, data, secure=True).status_code, 403)
+        self.assertEqual(form_post(b, self.path, data).status_code, 403)
+        self.assertEqual(form_post(a, self.path, {}).status_code, 403)
+        self.assertEqual(self.get(token), 200)
+        self.assertEqual(form_post(a, self.path, data).status_code, 200)
+        self.assertEqual(self.get(token), 401)
+        self.assertEqual(self.get(second), 401)
+        self.assertEqual(exchange(self.web, pending)[0], 400)
+        self.assertEqual(self.get(other), 200)
+        self.assertTrue(self.ask(a, self.web)["login"])
+
+    def test_bound_android(self):
+        user = person()
+        c = self.login(user, self.android)
+        issued = self.issue(c, self.android)
+        status, rotated = refresh(self.android, issued["refresh_token"])
+        self.assertEqual(status, 200)
+        self.assertEqual(issued["session_label"], rotated["session_label"])
+        web = self.login(user)
+        data = {"label": self.issue(web, self.web)["session_label"]}
+        self.assertEqual(form_post(c, self.path, data).status_code, 403)
+        data["label"] = rotated["session_label"]
+        self.assertEqual(form_post(c, self.path, data).status_code, 200)
+        self.assertEqual(refresh(self.android, rotated["refresh_token"])[0], 400)
+
+    def test_no_substitute_for_login(self):
+        user = person()
+        c = self.login(user)
+        data = {"label": self.issue(c, self.web)["session_label"]}
+        for u in [None, person(User.ADMIN), person()]:
+            browser = newclient()
+            if u:
+                browser.force_login(u)
+            browser.get('/admin/login/', secure=True)
+            browser.cookies['csrftoken'] = c.cookies['csrftoken'].value
+            key = browser.cookies.get('sessionid')
+            self.assertEqual(form_post(browser, self.path, data).status_code, 403)
+            self.assertEqual(browser.cookies.get('sessionid'), key)

@@ -1,0 +1,19 @@
+{% extends "learning/base.html" %}
+{% block title %}Cấp quyền{% endblock %}
+{% block content %}
+    {% if error %}
+        <h1>Không thể cấp quyền</h1>
+        <a href="/app/">Quay lại</a>
+    {% else %}
+        <h1>Xác nhận cấp quyền</h1>
+        <form id="authorizationForm" method="post">
+            {% csrf_token %}
+            {% for field in form.hidden_fields %}{{ field }}{% endfor %}
+            <p>Cho phép <strong>{{ application.name }}</strong> sử dụng tài khoản {{ user.username }} để</p>
+            <ul>{% for scope in scopes_descriptions %}<li>{{ scope }}</li>{% endfor %}</ul>
+            {% if form.errors %}<p role="alert">Yêu cầu chưa hợp lệ. Vui lòng thử lại.</p>{% endif %}
+            <button type="submit" name="allow" value="true" class="primary">Đồng ý</button>
+            <button type="submit">Từ chối</button>
+        </form>
+    {% endif %}
+{% endblock %}
