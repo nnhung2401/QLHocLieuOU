@@ -6,7 +6,7 @@ from django import forms
 from django.core.paginator import EmptyPage, Paginator
 from django.db.models import Case, Count, DateField, F, Q, Sum, Value, When
 from django.db.models.functions import Cast, TruncMonth
-from django.http import HttpResponse
+from django.http import HttpResponse, JsonResponse
 from django.template.response import TemplateResponse
 from django.utils import timezone
 
@@ -50,9 +50,55 @@ class Filters(forms.Form):
         for key, model, criteria in [("student", User, {"role": User.STUDENT}), ("course", OnlineClass, {})]:
             if data.get(key) and not model.objects.filter(pk=data[key], **criteria).exists():
                 self.add_error(key, "Mã không tồn tại.")
-        if data.get("method") and not re.fullmatch(r"[A-Za-z0-9_-]+", data["method"]):
+        if data.get("table") not in ("orders", "receipts"):
+            data["method"] = ""
+        elif data.get("method") and not re.fullmatch(r"[A-Za-z0-9_-]+", data["method"]):
             self.add_error("method", "Nhập mã phương thức hoặc dấu - cho Chưa rõ.")
         return data
+
+
+def student_label(user):
+    full = f"{user.last_name} {user.first_name}".strip()
+    name = f"{full} ({user.username})" if full else user.username
+    suffix = " [Ngừng]" if not user.is_active else ""
+    return f"#{user.pk} · {name}{suffix}"
+
+
+def course_label(course):
+    suffix = " [Ngừng]" if not course.active else ""
+    return f"#{course.pk} · {course.title}{suffix}"
+
+
+def lookup(request):
+    kind = request.GET.get("kind", "")
+    q = (request.GET.get("q") or "").strip()[:100]
+    if kind not in ("student", "course"):
+        return JsonResponse({"results": []}, status=400)
+    if kind == "student":
+        qs = User.objects.filter(role=User.STUDENT).only("id", "username", "first_name", "last_name", "is_active")
+        if q:
+            parts = q.split()
+            if len(parts) > 1:
+                cond = Q()
+                for part in parts:
+                    cond &= (Q(first_name__icontains=part) | Q(last_name__icontains=part) | Q(username__icontains=part))
+            else:
+                cond = Q(username__icontains=q) | Q(first_name__icontains=q) | Q(last_name__icontains=q)
+                if re.fullmatch("[0-9]{1,19}", q):
+                    cond |= Q(pk=int(q))
+            qs = qs.filter(cond)
+        items = [{"id": u.pk, "label": student_label(u)} for u in qs.order_by("id")[:20]]
+    else:
+        qs = OnlineClass.objects.only("id", "title", "active")
+        if q:
+            cond = Q(title__icontains=q)
+            if re.fullmatch("[0-9]{1,19}", q):
+                cond |= Q(pk=int(q))
+            qs = qs.filter(cond)
+        items = [{"id": c.pk, "label": course_label(c)} for c in qs.order_by("-id")[:20]]
+    response = JsonResponse({"results": items})
+    response["Cache-Control"] = "private, no-store"
+    return response
 
 
 def safe_cell(value):
@@ -144,8 +190,23 @@ def statistics(data):
     totals = qs.aggregate(**metrics)
     if table == "receipts":
         totals["unknown"] = qs.filter(method="", needs_review=False).count()
-    rows = qs.annotate(period=period).values(*dims).annotate(**metrics).order_by(*dims)
-    return rows, totals, groups, ranking, student
+    annotated = qs.annotate(period=period)
+    rows = annotated.values(*dims).annotate(**metrics).order_by(*dims)
+    # Tổng hợp biểu đồ theo toàn bộ kỳ sau lọc, tách khỏi phân trang bảng.
+    if table == "receipts":
+        series = list(annotated.values("period").annotate(
+            value=Sum("amount", filter=ok, default=0),
+            review=Sum("amount", filter=~ok, default=0),
+            hits=Count("pk", filter=ok),
+        ).order_by("period"))
+    elif table == "study":
+        series = list(annotated.values("period").annotate(
+            value=Sum("active_seconds", default=0),
+            hits=Count("pk"),
+        ).order_by("period"))
+    else:
+        series = list(annotated.values("period").annotate(value=Count("pk")).order_by("period"))
+    return rows, totals, groups, ranking, student, series
 
 
 def report(request, site, export):
@@ -171,9 +232,11 @@ def report(request, site, export):
 
 
 def results(request, ctx, params, data, export):
-    rows, totals, groups, ranking, student = statistics(data)
+    rows, totals, groups, ranking, student, series = statistics(data)
     table = data["table"]
     params.pop("page", None)
+    if table not in ("orders", "receipts"):
+        params.pop("method", None)
     if export:
         rows = list(rows[:LIMIT+1])
         if len(rows) > LIMIT:
@@ -186,9 +249,10 @@ def results(request, ctx, params, data, export):
     best = max(ranking.values(), default=0)
     leaders = sorted(k for k, n in ranking.items() if n == best)
     columns = ["Kỳ", "Nhóm", "Mã lớp"] + (["Mã SV"] if data["by"] == "student" else []) + COLUMNS[table]
-    output, labels, values = [], [], []
+    date_fmt = "%d/%m/%Y" if data["period"] == "day" else "%m/%Y"
+    output = []
     for r in rows:
-        date = r["period"].strftime("%d/%m/%Y" if data["period"] == "day" else "%m/%Y")
+        date = r["period"].strftime(date_fmt)
         row = [date, GROUPS.get(r.get("bucket", data["group"]), "Tất cả"), data["course"] or "Tất cả"]
         if data["by"] == "student":
             row.append(r[student])
@@ -204,12 +268,48 @@ def results(request, ctx, params, data, export):
         else:
             row.extend(["Được học" if r["status"] == "ACTIVE" else "Chờ thanh toán", r["n"], r["people"]])
         output.append(row)
-        if not export:
-            labels.append(f'{len(output)} · {date} · {row[len(columns)-len(COLUMNS[table])]}')
-            values.append(r["n"])
     if export:
         return download(columns, output)
+    chart_labels = [s["period"].strftime(date_fmt) for s in series]
+    if table == "receipts":
+        chart = {
+            "labels": chart_labels,
+            "values": [int(s["value"]) for s in series],
+            "review": [int(s["review"]) for s in series],
+            "hits": [s["hits"] for s in series],
+            "title": "Khoản thu hợp lệ theo kỳ",
+            "unit": "VND",
+            "kind": "receipts",
+        }
+    elif table == "study":
+        chart = {
+            "labels": chart_labels,
+            "values": [round(s["value"] / 60, 2) for s in series],
+            "hits": [s["hits"] for s in series],
+            "title": "Thời gian học hợp lệ theo kỳ",
+            "unit": "phút",
+            "kind": "study",
+        }
+    elif table == "enroll":
+        chart = {
+            "labels": chart_labels,
+            "values": [s["value"] for s in series],
+            "title": "Lượt ghi danh theo kỳ",
+            "unit": "lượt",
+            "kind": "enroll",
+        }
+    else:
+        chart = {
+            "labels": chart_labels,
+            "values": [s["value"] for s in series],
+            "title": "Số đơn tạo theo kỳ",
+            "unit": "đơn",
+            "kind": "orders",
+        }
+    selected_student = student_label(User.objects.only("id", "username", "first_name", "last_name", "is_active").get(pk=data["student"])) if data.get("student") else ""
+    selected_course = course_label(OnlineClass.objects.only("id", "title", "active").get(pk=data["course"])) if data.get("course") else ""
     ctx.update(page=page, query=params.urlencode(), columns=columns, rows=output, totals=totals, groups=groups,
-               leaders=leaders, known=known, table=table, chart={"labels": labels, "values": values, "title": TABLES[table]})
+               leaders=leaders, known=known, table=table, chart=chart,
+               selected_student=selected_student, selected_course=selected_course)
     return TemplateResponse(request, "admin/stats.html", ctx)
 

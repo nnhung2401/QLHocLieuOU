@@ -20,7 +20,7 @@ from .models import Payment, PaymentEvent
 from .models import Feedback, Quiz, QuizAttempt, StudySession
 from .models import Conversation, ForumPost, MaterialPost, Message
 from .models import ClassMaterial, Enrollment, Level, LoginLink, Material, OnlineClass, Subject, Topic, User
-from .stats import report
+from .stats import lookup as stats_lookup_view, report
 from .oauth import has_active_app_session, lock_user, revoke_all
 
 
@@ -52,15 +52,22 @@ class LearningAdminSite(admin.AdminSite):
 
     def get_urls(self):
         view = self.admin_view(require_GET(self.stats_view))
+        lookup_view = self.admin_view(require_GET(self.stats_lookup))
         return [
             path("stats/", view, name="stats"),
             path("stats/export/", view, {"export": True}, name="stats_export"),
+            path("stats/lookup/", lookup_view, name="stats_lookup"),
         ] + super().get_urls()
 
     def stats_view(self, request, export=False):
         if not self.can_report(request):
             return HttpResponseForbidden()
         return report(request, self, export)
+
+    def stats_lookup(self, request):
+        if not self.can_report(request):
+            return HttpResponseForbidden()
+        return stats_lookup_view(request)
 
     def login(self, request, extra_context=None):
         if has_active_app_session(request):

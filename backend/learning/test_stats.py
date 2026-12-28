@@ -108,7 +108,10 @@ class ReportTests(TestCase):
         self.assertEqual({r[3] for r in ctx["rows"]}, {"Thành công", "Thất bại", "Chờ xác minh"})
         ctx = self.get("receipts", period="month").context
         self.assertEqual(ctx["rows"], [["02/2024", "Tất cả", "Tất cả", "ATM", 2, 250000, "100.00", "Có", 0, 0]])
-        self.assertEqual(ctx["chart"]["values"], [2])
+        self.assertEqual(ctx["chart"]["values"], [250000])
+        self.assertEqual(ctx["chart"]["hits"], [2])
+        self.assertEqual(ctx["chart"]["unit"], "VND")
+        self.assertEqual(ctx["chart"]["labels"], ["02/2024"])
         self.assertEqual(ctx["totals"]["money"], 250000)
         entry = self.entries[0]
         ctx = self.get(by="group", group="many", student=entry.student_id,
@@ -127,6 +130,8 @@ class ReportTests(TestCase):
         payment(entry, 70000, method="QR", review=True, created=START-timedelta(days=1))
         ctx = self.get("receipts").context
         self.assertEqual(ctx["totals"], dict(n=5, money=550000, review=1, pending=70000, unknown=1))
+        self.assertEqual(sum(ctx["chart"]["values"]), 550000)
+        self.assertEqual(sum(ctx["chart"]["review"]), 70000)
         self.assertEqual(ctx["leaders"], ["ATM", "QR"])
         self.assertEqual(ctx["known"], 4)
         self.assertEqual(self.get().context["totals"]["n"], 4)
@@ -136,6 +141,12 @@ class ReportTests(TestCase):
     def test_usage(self):
         ctx = self.get("study", method="NOTUSED").context
         self.assertEqual(ctx["totals"], dict(n=3, people=2, materials=1, seconds=90))
+        self.assertNotIn("method=", ctx["query"])
+        self.assertEqual(ctx["chart"]["unit"], "phút")
+        self.assertEqual(ctx["chart"]["values"], [1.5])
+        self.assertEqual(self.get("study", method="=1").status_code, 200)
+        self.assertEqual(self.get("enroll", method="ATM").context["totals"], dict(n=5, people=3))
+        self.assertNotIn("method=", self.get("enroll", method="ATM").context["query"])
         self.assertEqual(sum(r[6] for r in ctx["rows"]), 2)
         self.assertEqual({r[3] for r in ctx["rows"]}, {"Độc lập", "Theo lớp"})
         self.assertEqual(self.get("study", group="zero").context["totals"]["n"], 2)
@@ -168,9 +179,41 @@ class ReportTests(TestCase):
                 self.assertEqual(ctx["page"].paginator.count, i+2)
                 self.assertEqual(len(ctx["rows"]), min(20, i+2))
                 if i == 19:
-                    self.assertEqual(len(self.get(page=2, **args).context["rows"]), 1)
+                    page2 = self.get(page=2, **args).context
+                    self.assertEqual(len(page2["rows"]), 1)
+                    self.assertEqual(page2["chart"], ctx["chart"])
+                    self.assertEqual(page2["totals"], ctx["totals"])
+                    self.assertEqual(ctx["chart"]["values"], [21])
+                    self.assertEqual(ctx["chart"]["labels"], ["01/02/2024"])
                     self.assertEqual(len(self.get(export=True, **args).content.splitlines()), 22)
                     self.assertIn("course=", ctx["query"])
+
+    def test_lookup_and_history(self):
+        lookup_url = URL + "lookup/"
+        User.objects.filter(pk=self.entries[0].student_id).update(
+            first_name="Đức", last_name="Nguyễn", email="secret@example.invalid"
+        )
+        inactive = User.objects.create_user("oldsv", first_name="An", last_name="Trần", is_active=False)
+        closed_course = OnlineClass.objects.create(
+            subject=self.entries[0].course.subject, teacher=self.teacher, title="Lớp cũ 2024", fee=0, active=False
+        )
+        res = self.client.get(lookup_url, {"kind": "student", "q": "Nguyễn Đức"})
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("no-store", res["Cache-Control"])
+        items = res.json()["results"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["id"], self.entries[0].student_id)
+        self.assertNotIn("secret@example.invalid", str(items))
+        res_inactive = self.client.get(lookup_url, {"kind": "student", "q": str(inactive.pk)})
+        self.assertIn("[Ngừng]", res_inactive.json()["results"][0]["label"])
+        res_course = self.client.get(lookup_url, {"kind": "course", "q": "Lớp cũ"})
+        self.assertEqual(res_course.json()["results"][0]["id"], closed_course.pk)
+        self.assertIn("[Ngừng]", res_course.json()["results"][0]["label"])
+        self.assertEqual(self.client.get(lookup_url, {"kind": "other"}).status_code, 400)
+        self.client.logout()
+        self.assertEqual(self.client.get(lookup_url, {"kind": "student", "q": "A"}).status_code, 302)
+        self.client.force_login(self.entries[0].student)
+        self.assertEqual(self.client.get(lookup_url, {"kind": "student", "q": "A"}).status_code, 302)
 
     def test_limit(self):
         entry = self.entries[0]
