@@ -4,6 +4,7 @@ import { Button, TextInput } from "react-native-paper";
 import AccountScreen from "../components/AccountScreen";
 import MaterialForm from "../components/MaterialForm";
 import { access, Choices, loadCatalog, local, Pager, types, useLibrary, useList } from "../components/Library";
+import { Fade } from "../components/Progress";
 import { endpoints, web } from "../configs/Apis";
 import { authorized, libraryRequest, openPrivate } from "../configs/Auth";
 import styles from "../styles/Styles";
@@ -25,8 +26,29 @@ const Materials = ({ route, user, navigation, login, end, message }) => {
     const [confirm, setConfirm] = useState(false);
     const [video, setVideo] = useState(false);
     const [loadingFile, setLoadingFile] = useState(false);
+    const [related, setRelated] = useState({ items: [], loading: false, error: "" });
     const download = useRef();
+    const relatedReq = useRef({ seq: 0, ctrl: null });
     const list = useList(endpoints.materials, mine ? { mine: 1, page: filters.page } : filters, !item && !form);
+
+    const loadRelated = async (id, courseId) => {
+        if (user.role !== "STUDENT" || !id) return;
+        relatedReq.current.ctrl?.abort();
+        const ctrl = new AbortController();
+        const seq = ++relatedReq.current.seq;
+        relatedReq.current.ctrl = ctrl;
+        setRelated({ items: [], loading: true, error: "" });
+        try {
+            const params = courseId ? { course_id: courseId } : {};
+            const { data } = await libraryRequest(path(id) + "related/", "get", null, params, { signal: ctrl.signal });
+            if (seq !== relatedReq.current.seq) return;
+            setRelated({ items: Array.isArray(data) ? data.slice(0, 5) : [], loading: false, error: "" });
+        } catch (e) {
+            if (ctrl.signal.aborted || seq !== relatedReq.current.seq) return;
+            if (e.cause === "reauth" || e.response?.status === 401) return end();
+            setRelated({ items: [], loading: false, error: "Chưa tải được học liệu liên quan." });
+        }
+    };
 
     const filter = changes => setFilters(current => ({ ...current, page: 1, ...changes }));
     const reset = () => {
@@ -35,6 +57,8 @@ const Materials = ({ route, user, navigation, login, end, message }) => {
         setCatalog(null);
     };
     const back = () => {
+        relatedReq.current.ctrl?.abort();
+        setRelated({ items: [], loading: false, error: "" });
         setItem(null);
         setChoice(null);
         setConfirm(false);
@@ -48,6 +72,7 @@ const Materials = ({ route, user, navigation, login, end, message }) => {
         const result = await libraryRequest(path(id), "get", null, { course_id: courseId });
         setItem(result.data);
         setCourse(courseId);
+        if (user.role === "STUDENT") loadRelated(result.data.id, courseId);
         if (target?.scope?.startsWith("discussion.") && (courseId || result.data.access === "OPEN"))
             navigation.push("Discussion", { course: courseId, material: result.data, kind: target.kind });
         setChoice(null);
@@ -58,7 +83,10 @@ const Materials = ({ route, user, navigation, login, end, message }) => {
             setMine(route.params.mine);
         }
         if (route.params?.id) detail(route.params.id, route.params.course, route.params);
-        return () => download.current?.abort();
+        return () => {
+            download.current?.abort();
+            relatedReq.current.ctrl?.abort();
+        };
     }, [route.params]);
 
     const courseOptions = data => data.results.filter(c => c.active && (c.editable || c.status === "ACTIVE"))
@@ -152,6 +180,27 @@ const Materials = ({ route, user, navigation, login, end, message }) => {
                             <Button onPress={() => setConfirm(false)}>Giữ lại</Button>
                         </> : <Button textColor="#A01524" onPress={() => setConfirm(true)}>Gỡ học liệu</Button>}
                     </>}
+                    {user.role === "STUDENT" && <View style={local.entry}>
+                        <Text accessibilityRole="header" style={local.label}>Học liệu liên quan</Text>
+                        {related.loading ? <Text style={styles.notice}>Đang tải học liệu liên quan…</Text> :
+                            related.error ? <>
+                                <Text style={styles.error}>{related.error}</Text>
+                                <Button mode="outlined" onPress={() => loadRelated(item.id, course)}>Thử tải lại</Button>
+                            </> : !related.items.length ? <Text style={local.text}>Chưa có học liệu liên quan phù hợp.</Text> :
+                                <Fade>{related.items.map(row => {
+                                    const nextCourse = row.access === "OPEN"
+                                        ? (row.courses.some(c => c.id === course) ? course : undefined)
+                                        : (row.courses.find(c => c.id === course)?.id || row.courses[0]?.id);
+                                    return <Pressable key={row.id} accessibilityRole="button" style={local.entry}
+                                        onPress={() => navigation.push("Materials", { id: row.id, course: nextCourse })}>
+                                        <Text numberOfLines={2} style={local.label}>{row.title}</Text>
+                                        <Text numberOfLines={2} style={local.text}>
+                                            {[types[row.type], row.subject, row.topic, row.level,
+                                                row.has_cover ? "Có bìa" : "Chưa có bìa"].filter(Boolean).join(" · ")}
+                                        </Text>
+                                    </Pressable>;
+                                })}</Fade>}
+                    </View>}
                     <Button onPress={back}>Về danh sách</Button>
                 </> : <>
                     {lecturer && <Button mode="outlined" onPress={() => { reset(); setMine(!mine); }}>

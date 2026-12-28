@@ -35,7 +35,8 @@ export const quiz = url => /^\/(classes\/[1-9]\d*\/quizzes|quizzes\/[1-9]\d*(\/a
 
 const Apis = axios.create({ baseURL: connected ? origin : null, timeout: 30000 });
 Apis.interceptors.request.use(config => {
-    const material = /^\/(materials|classes)\/[1-9]\d*\/(content\/|cover\/|materials\/|enroll\/)?$/.test(config.url);
+    const material = /^\/materials\/[1-9]\d*\/(content\/|cover\/|related\/)?$/.test(config.url) ||
+        /^\/classes\/[1-9]\d*\/(cover\/|materials\/|enroll\/)?$/.test(config.url);
     if (!connected || config.baseURL !== origin || (!material && !payment(config.url) && !study(config.url) && !quiz(config.url) && !discussion(config.url) && !Object.values(endpoints).includes(config.url)))
         throw new Error("Kết nối không được phép.");
     return config;
