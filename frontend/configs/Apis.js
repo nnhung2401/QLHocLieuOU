@@ -28,10 +28,12 @@ export const endpoints = {
 
 export const discussion = url => /^\/((classes\/[1-9]\d*\/(conversations|forum)|materials\/[1-9]\d*\/posts|conversations\/[1-9]\d*\/messages)|(messages|forum|posts)\/[1-9]\d*)\/$/.test(url);
 
+export const quiz = url => /^\/(classes\/[1-9]\d*\/quizzes|quizzes\/[1-9]\d*(\/attempts)?|attempts\/[1-9]\d*(\/(draft|submit))?)\/$/.test(url);
+
 const Apis = axios.create({ baseURL: connected ? origin : null, timeout: 30000 });
 Apis.interceptors.request.use(config => {
     const material = /^\/(materials|classes)\/[1-9]\d*\/(content\/|cover\/|materials\/|enroll\/)?$/.test(config.url);
-    if (!connected || config.baseURL !== origin || (!material && !discussion(config.url) && !Object.values(endpoints).includes(config.url)))
+    if (!connected || config.baseURL !== origin || (!material && !quiz(config.url) && !discussion(config.url) && !Object.values(endpoints).includes(config.url)))
         throw new Error("Kết nối không được phép.");
     return config;
 });

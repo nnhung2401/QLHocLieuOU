@@ -14,6 +14,7 @@ const status = row => !row.active ? "Đã ngừng" : row.status === "PENDING" ? 
 
 const Classes = ({ user, navigation, login, end, message }) => {
     const lecturer = user.role === "LECTURER";
+    const quizScope = lecturer ? "quiz.read" : "quiz.attempt";
     const [mine, setMine] = useState(lecturer);
     const [number, setNumber] = useState(1);
     const [item, setItem] = useState(null);
@@ -152,6 +153,10 @@ const Classes = ({ user, navigation, login, end, message }) => {
                     <Button mode="outlined" onPress={() => authorized("discussion.read") ?
                         navigation.push("Discussion", { course: item.id, title: item.title }) : login("discussion.read")}>
                         {authorized("discussion.read") ? "Trao đổi trong lớp" : "Xin quyền đọc trao đổi"}</Button>}
+                {item.active && (item.editable || item.status === "ACTIVE") &&
+                    <Button mode="outlined" onPress={() => authorized(quizScope) ?
+                        navigation.push("Quizzes", { course: item.id, subject: item.subject_id, title: item.title }) :
+                        login(quizScope)}>{authorized(quizScope) ? "Bài kiểm tra" : "Xin quyền kiểm tra"}</Button>}
                 {item.active && item.materials?.map((row, index) =>
                     <Pressable key={row.material_id} style={local.entry} accessibilityRole="button"
                         onPress={() => navigation.push("Materials", { id: row.material_id, course: item.id })}>

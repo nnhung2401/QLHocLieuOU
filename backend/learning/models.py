@@ -141,7 +141,7 @@ class Topic(models.Model):
             if not subjects.exists():
                 raise ValidationError("Môn đã ngừng sử dụng.")
         if self.pk:
-            if self.material_set.exists() and not Topic.objects.filter(pk=self.pk, subject_id=self.subject_id).exists():
+            if (self.material_set.exists() or self.quizquestion_set.exists()) and not Topic.objects.filter(pk=self.pk, subject_id=self.subject_id).exists():
                 raise ValidationError("Không chuyển môn khi chủ đề đã được dùng.")
             if not self.active and self.material_set.filter(active=True).exists():
                 raise ValidationError("Chủ đề còn học liệu đang dùng.")
@@ -283,8 +283,8 @@ class OnlineClass(models.Model):
             old = OnlineClass.objects.get(pk=self.pk)
             enrolled = self.enrollment_set.exists()
             if (old.subject_id != self.subject_id or old.teacher_id != self.teacher_id) and (
-                    enrolled or self.classmaterial_set.exists()):
-                raise ValidationError("Không đổi môn hoặc giảng viên khi đã có lộ trình hoặc ghi danh.")
+                    enrolled or self.quiz_set.exists() or self.classmaterial_set.exists()):
+                raise ValidationError("Không đổi môn hoặc giảng viên khi đã có đề, lộ trình hoặc ghi danh.")
             if old.fee != self.fee and (enrolled or self.classmaterial_set.filter(material__access="CLASS").exists()):
                 raise ValidationError({"fee": "Đã khóa học phí do ghi danh hoặc tài liệu theo lớp."})
         if self.cover and not self.cover._committed:
@@ -391,3 +391,59 @@ class MaterialPost(models.Model):
 
     class Meta:
         indexes = [models.Index(fields=["material", "course", "parent", "id"], name="post_thread")]
+
+
+class Quiz(models.Model):
+    course = models.ForeignKey(OnlineClass, on_delete=models.PROTECT)
+    title = models.CharField(max_length=250)
+    description = models.TextField(blank=True)
+    active = models.BooleanField(default=False)
+
+    def __str__(self):
+        return self.title
+
+
+class QuizQuestion(models.Model):
+    quiz = models.ForeignKey(Quiz, related_name="questions", on_delete=models.PROTECT)
+    topic = models.ForeignKey(Topic, on_delete=models.PROTECT)
+    prompt = models.TextField()
+    position = models.PositiveIntegerField()
+
+    class Meta:
+        ordering = ["position"]
+        constraints = [models.UniqueConstraint(fields=["quiz", "position"], name="quiz_position")]
+
+
+class Choice(models.Model):
+    question = models.ForeignKey(QuizQuestion, related_name="choices", on_delete=models.CASCADE)
+    text = models.TextField()
+    is_correct = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["id"]
+
+
+class QuizAttempt(models.Model):
+    quiz = models.ForeignKey(Quiz, related_name="attempts", on_delete=models.PROTECT)
+    enrollment = models.ForeignKey(Enrollment, on_delete=models.PROTECT)
+    started_at = models.DateTimeField(auto_now_add=True)
+    submitted_at = models.DateTimeField(null=True)
+    total_score = models.DecimalField(max_digits=4, decimal_places=2, null=True)
+    version = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["quiz", "enrollment"], name="one_quiz_attempt"),
+            models.CheckConstraint(name="quiz_score_state", condition=(
+                Q(submitted_at=None, total_score=None) |
+                Q(submitted_at__isnull=False, total_score__isnull=False, total_score__range=(0, 10))))
+        ]
+
+
+class QuizAnswer(models.Model):
+    attempt = models.ForeignKey(QuizAttempt, related_name="answers", on_delete=models.PROTECT)
+    question = models.ForeignKey(QuizQuestion, on_delete=models.PROTECT)
+    choice = models.ForeignKey(Choice, on_delete=models.PROTECT, null=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["attempt", "question"], name="one_quiz_answer")]

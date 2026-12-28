@@ -45,6 +45,24 @@ class DiscussionTests(Scenario, TransactionTestCase):
         room = self.post(self.sv, self.rooms, kind="DIRECT")
         return f"/conversations/{room['id']}/messages/"
 
+    def test_retry_and_parent(self):
+        path = self.room()
+        self.post(self.sv, path, send_ref="first", content="Xin chào ")
+        self.post(self.sv, path, 200, send_ref="first", content=" Xin chào")
+        self.post(self.sv, path, send_ref="second", content="Xin chào")
+        self.assertEqual(Message.objects.count(), 2)
+        root = self.post(self.sv, self.forum, title="A", content="Cũ")
+        url = f"/forum/{root['id']}/"
+        self.post(self.gv, self.forum, parent_id=root["id"], content="Đã đọc")
+        self.sv.patch(url, {"content": "Mới"}, format="json")
+        query = {"parent_id": root["id"]}
+        self.assertEqual(self.gv.get(self.forum, query).json()["parent"]["content"], "Mới")
+        self.sv.delete(url)
+        page = self.gv.get(self.forum, query).json()
+        self.assertNotIn("content", page["parent"])
+        self.assertEqual(page["count"], 1)
+        self.post(self.gv, self.forum, 404, parent_id=root["id"], content="Không")
+
     def test_direct(self):
         path = self.room()
         self.post(self.gv, self.rooms, 200, kind="DIRECT", enrollment_id=self.join.pk)
@@ -149,6 +167,17 @@ class DiscussionTests(Scenario, TransactionTestCase):
         self.link.save()
         self.assertEqual(self.sv.get(self.posts, args).status_code, 404)
         self.assertEqual(self.sv.delete(path).status_code, 404)
+
+    def test_private_access_loss(self):
+        args = {"kind": "NOTE", "course_id": self.course.pk}
+        row = self.post(self.sv, self.posts, **args, content="Riêng", anchor="3")
+        self.join.status = "PENDING"
+        self.join.save()
+        self.assertEqual(self.sv.get(self.posts, args).status_code, 404)
+        self.assertEqual(self.gv.get(self.posts, args).json()["count"], 0)
+        self.join.status = "ACTIVE"
+        self.join.save()
+        self.assertEqual(self.sv.get(self.posts, args).json()["results"][0]["id"], row["id"])
 
     def test_comment(self):
         for text in ["", "  ", "a" * 4001]:

@@ -1,8 +1,10 @@
+from decimal import Decimal, ROUND_HALF_UP
 from hashlib import sha256
 
 from django.db import DatabaseError, transaction
 
-from django.db.models import F, OuterRef, Prefetch, Q, Subquery
+from django.db.models import prefetch_related_objects, F, OuterRef, Prefetch, Q, Subquery
+from django.utils import timezone
 from django.http import Http404
 from django.shortcuts import get_object_or_404
 from rest_framework import mixins
@@ -14,6 +16,8 @@ from rest_framework.exceptions import APIException, NotAuthenticated, Permission
 from rest_framework.response import Response
 
 from .material_files import cleanup, private_response
+from .models import Quiz, QuizAnswer, QuizAttempt
+from .serializers import AttemptSerializer, QuizSerializer, ResultSerializer
 from .models import Conversation, ForumPost, MaterialPost, Message
 from .models import ClassMaterial, Enrollment, Level, Material, OnlineClass, Subject, Topic, User
 from .oauth import revoke_all
@@ -434,9 +438,13 @@ class DiscussionViewSet(AtomicViewSet):
         "PATCH": [["discussion.write"]], "DELETE": [["discussion.write"]]
     }
 
-    def page(self, rows, serializer):
-        data = serializer(self.paginate_queryset(rows), many=True, context=self.get_serializer_context())
-        return self.get_paginated_response(data.data)
+    def page(self, rows, serializer, parent=None):
+        context = self.get_serializer_context()
+        data = serializer(self.paginate_queryset(rows), many=True, context=context)
+        response = self.get_paginated_response(data.data)
+        if parent:
+            response.data["parent"] = serializer(parent, context=context).data
+        return response
 
     def result(self, serializer, obj, status=201):
         return Response(serializer(obj, context=self.get_serializer_context()).data, status=status)
@@ -560,8 +568,8 @@ class DiscussionViewSet(AtomicViewSet):
             filters(request.query_params, ["parent_id", "page"])
             parent = request.query_params.get("parent_id")
             if parent:
-                get_object_or_404(rows, pk=parent, parent=None)
-            return self.page(rows.filter(parent_id=parent).select_related("author").order_by("-id"), ForumSerializer)
+                parent = get_object_or_404(rows, pk=parent, parent=None)
+            return self.page(rows.filter(parent=parent).select_related("author").order_by("-id"), ForumSerializer, parent)
         data = self.body("parent_id", "content", "title")
         parent = None
         if "parent_id" in data:
@@ -620,6 +628,7 @@ class DiscussionViewSet(AtomicViewSet):
             material = self.material(pk, course_id)
             rows = MaterialPost.objects.filter(material=material, course_id=course_id)
             rows = rows.filter(Q(author=request.user) | Q(visibility="CLASS" if course_id else "MATERIAL"))
+            parent = None
             if "parent_id" in params:
                 parent = get_object_or_404(rows, pk=params["parent_id"], kind="QUESTION")
                 rows = rows.filter(parent=parent)
@@ -630,7 +639,7 @@ class DiscussionViewSet(AtomicViewSet):
                 rows = rows.filter(kind=kind, parent=None)
                 if kind != "QUESTION":
                     rows = rows.filter(active=True)
-            return self.page(rows.select_related("author").order_by("-id"), PostSerializer)
+            return self.page(rows.select_related("author").order_by("-id"), PostSerializer, parent)
 
         data = self.body("kind", "content", "course_id", "anchor", "parent_id", "visibility")
         course_id = data.get("course_id")
@@ -691,3 +700,196 @@ class DiscussionViewSet(AtomicViewSet):
         serializer = PostSerializer(row, data=data, partial=True)
         serializer.is_valid(raise_exception=True)
         return self.result(PostSerializer, serializer.save(course_id=course_id), 200)
+
+
+class QuizViewSet(AtomicViewSet):
+    authentication_classes = [OAuth2Authentication]
+    permission_classes = [DiscussionPermission]
+    parser_classes = [parsers.JSONParser]
+    renderer_classes = [renderers.JSONRenderer]
+    pagination_class = MaterialPagination
+
+    def get_permissions(self):
+        method = self.request.method
+        if self.action in ("start", "attempt", "draft", "submit") or (
+                self.action == "quizzes" and method == "GET" and
+                getattr(self.request.user, "role", None) == User.STUDENT):
+            scope = "quiz.attempt"
+        else:
+            scope = "quiz.read" if method == "GET" else "quiz.write"
+        self.required_alternate_scopes = {method: [[scope]]}
+        return super().get_permissions()
+
+    def course(self, pk):
+        user = self.request.user
+        rows = OnlineClass.objects.filter(active=True)
+        if self.request.method != "GET":
+            rows = rows.select_for_update()
+        if user.role == User.LECTURER:
+            return get_object_or_404(rows, pk=pk, teacher=user)
+        return get_object_or_404(rows, pk=pk, enrollment__student=user, enrollment__status="ACTIVE")
+
+    @action(detail=False, methods=["get", "post"], url_path="classes/(?P<pk>[1-9][0-9]{0,17})/quizzes")
+    def quizzes(self, request, pk):
+        course = self.course(pk)
+        teacher = request.user.role == User.LECTURER
+        if request.method == "POST":
+            if not teacher:
+                raise PermissionDenied()
+            return self.save_quiz(course)
+        rows = Quiz.objects.filter(course=course)
+        if not teacher:
+            rows = rows.filter(Q(active=True) | Q(attempts__enrollment__student=request.user)).distinct()
+        page = self.paginate_queryset(rows.order_by("-id"))
+        attempts = QuizAttempt.objects.filter(quiz__in=page)
+        if teacher:
+            current = set(attempts.values_list("quiz_id", flat=True).distinct())
+        else:
+            current = {a.quiz_id: a for a in attempts.filter(enrollment__student=request.user)}
+        result = []
+        for quiz in page:
+            item = dict(id=quiz.pk, title=quiz.title, description=quiz.description, active=quiz.active)
+            if teacher:
+                item["locked"] = quiz.pk in current
+            elif quiz.pk in current:
+                item.update(attempt_id=current[quiz.pk].pk, submitted=bool(current[quiz.pk].submitted_at))
+            result.append(item)
+        response = self.get_paginated_response(result)
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+    def save_quiz(self, course, quiz=None):
+        patch = self.request.method == "PATCH"
+        data = self.request.data
+        allowed = {"title", "description", "active"} if patch else {"title", "description", "questions"}
+        if not isinstance(data, dict) or not data or set(data) - allowed:
+            raise ValidationError("Kiểm tra các trường của đề.")
+        locked = quiz is not None and quiz.attempts.exists()
+        if locked and (not patch or set(data) != {"active"} or data["active"] is not False):
+            return Response({"detail": "Đã có lượt làm. Chỉ được ngừng đề."}, status=409)
+        if "active" in data:
+            if type(data["active"]) is not bool:
+                raise ValidationError("Trạng thái không hợp lệ.")
+            if data["active"]:
+                self.check_questions(quiz, course)
+            quiz.active = data["active"]
+        serializer = QuizSerializer(quiz, data=data, partial=patch, context={"course": course})
+        serializer.is_valid(raise_exception=True)
+        saved = serializer.save()
+        return self.quiz_detail(saved.pk, 201 if quiz is None else 200)
+
+    def quiz_detail(self, pk, status=200):
+        quiz = Quiz.objects.prefetch_related("questions__choices").get(pk=pk)
+        quiz.locked = quiz.attempts.exists()
+        return Response(QuizSerializer(quiz).data, status=status)
+
+    def check_questions(self, quiz, course):
+        rows = list(quiz.questions.select_related("topic").prefetch_related("choices"))
+        if not rows:
+            raise ValidationError("Đề chưa có câu hỏi.")
+        for q in rows:
+            choices = list(q.choices.all())
+            texts = {" ".join(c.text.split()).casefold() for c in choices}
+            if (not q.topic.active or q.topic.subject_id != course.subject_id or not q.prompt.strip()
+                    or len(choices) < 2 or "" in texts or len(texts) != len(choices)
+                    or sum(c.is_correct for c in choices) != 1):
+                raise ValidationError("Đề chưa đủ điều kiện làm bài.")
+
+    @action(detail=False, methods=["get", "put", "patch"], url_path="quizzes/(?P<pk>[1-9][0-9]{0,17})")
+    def manage(self, request, pk):
+        if request.user.role != User.LECTURER:
+            raise PermissionDenied()
+        course = self.course(get_object_or_404(Quiz, pk=pk).course_id)
+        if request.method == "GET":
+            return self.quiz_detail(pk)
+        return self.save_quiz(course, get_object_or_404(Quiz.objects.select_for_update(), pk=pk))
+
+    @action(detail=False, methods=["post"], url_path="quizzes/(?P<pk>[1-9][0-9]{0,17})/attempts")
+    def start(self, request, pk):
+        if request.user.role != User.STUDENT:
+            raise PermissionDenied()
+        course = self.course(get_object_or_404(Quiz, pk=pk).course_id)
+        quiz = get_object_or_404(Quiz.objects.select_for_update(), pk=pk)
+        enrollment = get_object_or_404(Enrollment, course=course, student=request.user, status="ACTIVE")
+        attempt = quiz.attempts.filter(enrollment=enrollment).first()
+        if attempt:
+            return self.show(attempt)
+        if not quiz.active:
+            raise Http404
+        self.check_questions(quiz, course)
+        return self.show(QuizAttempt.objects.create(quiz=quiz, enrollment=enrollment), 201)
+
+    def owned(self, pk):
+        if self.request.user.role != User.STUDENT:
+            raise PermissionDenied()
+        rows = QuizAttempt.objects.select_related("quiz").filter(
+            enrollment__student=self.request.user, enrollment__status="ACTIVE",
+            enrollment__course=F("quiz__course"))
+        if self.request.method == "GET":
+            # S07 giữ lịch sử điểm của chính sinh viên khi lớp ngừng.
+            rows = rows.filter(Q(quiz__course__active=True) | Q(submitted_at__isnull=False))
+        else:
+            rows = rows.select_for_update().filter(quiz__course__active=True)
+        return get_object_or_404(rows, pk=pk)
+
+    def show(self, attempt, status=200):
+        if not attempt.submitted_at:
+            prefetch_related_objects([attempt], "quiz__questions__choices")
+        serializer = ResultSerializer if attempt.submitted_at else AttemptSerializer
+        return Response(serializer(attempt).data, status=status, headers={"Cache-Control": "private, no-store"})
+
+    @action(detail=False, url_path="attempts/(?P<pk>[1-9][0-9]{0,17})")
+    def attempt(self, request, pk):
+        return self.show(self.owned(pk))
+
+    @action(detail=False, methods=["patch"], url_path="attempts/(?P<pk>[1-9][0-9]{0,17})/draft")
+    def draft(self, request, pk):
+        return self.record(self.owned(pk), False)
+
+    @action(detail=False, methods=["post"], url_path="attempts/(?P<pk>[1-9][0-9]{0,17})/submit")
+    def submit(self, request, pk):
+        return self.record(self.owned(pk), True)
+
+    def record(self, attempt, submit):
+        if attempt.submitted_at:
+            if submit:
+                return self.show(attempt)
+            return Response({"detail": "Bài đã nộp."}, status=409)
+        data = self.request.data
+        if (not isinstance(data, dict) or set(data) != {"version", "answers"}
+                or type(data["version"]) is not int or not isinstance(data["answers"], list)):
+            raise ValidationError("Thiếu phiên bản hoặc danh sách lựa chọn.")
+        if data["version"] != attempt.version:
+            return Response({"detail": "Bài đã thay đổi. Hãy tải lại."}, status=409)
+        questions = {q.pk: q for q in attempt.quiz.questions.prefetch_related("choices")}
+        if not questions:
+            raise ValidationError("Đề chưa có câu hỏi.")
+        selected = {}
+        for row in data["answers"]:
+            if not isinstance(row, dict) or set(row) - {"question_id", "choice_id"}:
+                raise ValidationError("Dữ liệu không hợp lệ.")
+            q, c = row.get("question_id"), row.get("choice_id")
+            if type(q) is not int or q not in questions or q in selected:
+                raise ValidationError("Câu hỏi không hợp lệ hoặc bị lặp.")
+            if c is not None and (type(c) is not int or c not in {o.pk for o in questions[q].choices.all()}):
+                raise ValidationError("Lựa chọn không thuộc câu hỏi.")
+            selected[q] = c
+
+        # Nháp chỉ cập nhật câu được gửi. Khi nộp, câu thiếu tính là bỏ trống.
+        answers = []
+        correct = 0
+        for key, question in questions.items():
+            if submit or key in selected:
+                choice = selected.get(key)
+                answers.append(QuizAnswer(attempt=attempt, question=question, choice_id=choice))
+                if submit and any(c.pk == choice and c.is_correct for c in question.choices.all()):
+                    correct += 1
+        QuizAnswer.objects.bulk_create(answers, update_conflicts=True, update_fields=["choice"])
+        attempt.version += 1
+        if submit:
+            attempt.total_score = (Decimal(10 * correct) / len(questions)).quantize(Decimal("0.01"), ROUND_HALF_UP)
+            attempt.submitted_at = timezone.now()
+        attempt.save(update_fields=["version", "total_score", "submitted_at"])
+        if submit:
+            return self.show(attempt)
+        return Response({"version": attempt.version})

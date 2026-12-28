@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { Button, TextInput } from "react-native-paper";
 import AccountScreen from "../components/AccountScreen";
@@ -68,6 +68,7 @@ const Posts = ({ kind, course, material, lecturer, write, end, parent, thread })
         if (!parent) params.kind = kind;
     }
     const list = useList(url, params, true);
+    const current = list.page?.parent;
     const start = row => {
         edit(row);
         setText(row?.content || "");
@@ -99,13 +100,13 @@ const Posts = ({ kind, course, material, lecturer, write, end, parent, thread })
     return <>
         {parent && <>
             <Button onPress={() => thread(null)}>Về danh sách bài</Button>
-            <Text style={local.label}>{parent.active ? parent.title || parent.content : "Đã thu hồi"}</Text>
-            {parent.active && parent.title && <Text style={local.text}>{parent.content}</Text>}
+            {current && <Text style={local.label}>{current.active ? current.title || current.content : "Đã thu hồi"}</Text>}
+            {current?.active && current.title && <Text style={local.text}>{current.content}</Text>}
         </>}
         <Text style={styles.notice}>{note ? "Ghi chú mới chỉ mình bạn xem được." :
             course ? "Chỉ trong lớp này" : "Mọi người đăng nhập có quyền đọc học liệu đều xem được."}</Text>
         {!!error && <Text style={styles.error}>{error}</Text>}
-        {write && (editing || canWrite && (!parent || parent.active)) && <>
+        {write && (editing || canWrite && (!parent || current?.active)) && <>
             {heading && <TextInput label="Tiêu đề" accessibilityLabel="Tiêu đề" mode="outlined"
                 editable={!busy} value={title} maxLength={180} onChangeText={setTitle} />}
             {(note || question && !parent) && <TextInput label={target} accessibilityLabel={target} mode="outlined"
@@ -142,7 +143,7 @@ const Posts = ({ kind, course, material, lecturer, write, end, parent, thread })
                     <Button onPress={() => setShare(null)}>Hủy</Button>
                 </>}
             </> : <Text>Đã thu hồi</Text>}
-            {!parent && (forum || question) && <Button onPress={() => thread(row)}>Xem phản hồi</Button>}
+            {!parent && (forum || question) && <Button onPress={() => thread({ id: row.id })}>Xem phản hồi</Button>}
         </View>)}
         <Pager list={list} number={number} change={change} />
     </>;
@@ -152,6 +153,7 @@ const Discussion = ({ user, route, navigation, end, login }) => {
     const { course, material, title } = route.params;
     const kinds = material ? ["NOTE", "COMMENT", "QUESTION"] : ["ROOM", "FORUM"];
     const [kind, setKind] = useState(kinds[0]);
+    const drafts = useRef({});
     const [room, open] = useState(null);
     const [parent, thread] = useState(null);
     const props = { lecturer: user.role === "LECTURER", write: authorized("discussion.write"), end };
@@ -161,7 +163,7 @@ const Discussion = ({ user, route, navigation, end, login }) => {
             {material && course && <Text>{material.courses.find(c => c.id === course)?.title}</Text>}
             {room ? <>
                 <Button onPress={() => open(null)}>Về danh sách phòng</Button>
-                <Chat room={room} end={end} login={login} />
+                <Chat drafts={drafts.current} room={room} end={end} login={login} />
             </> : <>
                 <View style={local.row}>
                     {kinds.map(k => <Button key={k} mode={kind === k ? "contained" : "outlined"} buttonColor={kind === k ? "#061454" : undefined}

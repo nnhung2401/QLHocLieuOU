@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { AppState, Text, View } from "react-native";
 import { Button, TextInput } from "react-native-paper";
 import { useIsFocused } from "@react-navigation/native";
@@ -8,17 +8,17 @@ import { web } from "../configs/Apis";
 import { local, useLibrary } from "./Library";
 import styles from "../styles/Styles";
 
-const Chat = ({ room, end, login }) => {
+const Chat = ({ room, end, login, drafts }) => {
     const url = "/conversations/" + room.id + "/messages/";
     const [messages, setMessages] = useState([]);
     const [history, setHistory] = useState([]);
     const [older, setOlder] = useState(false);
-    const [text, setText] = useState("");
+    const [text, setText] = useState(drafts[room.id]?.text || "");
+    const [denied, deny] = useState(false);
     const [notice, setNotice] = useState("Đang tải tin…");
     const [refresh, setRefresh] = useState(0);
     const [active, setActive] = useState(web ? !document.hidden : AppState.currentState === "active");
     const focused = useIsFocused();
-    const ref = useRef(null);
     const { run, busy, error } = useLibrary(end);
     const before = history.at(-1);
 
@@ -33,6 +33,7 @@ const Chat = ({ room, end, login }) => {
     }, []);
 
     useEffect(() => {
+        if (denied) return;
         if (!focused || !active) {
             setMessages([]);
             setNotice("Đang chờ đồng bộ…");
@@ -75,8 +76,10 @@ const Chat = ({ room, end, login }) => {
                 if (signal.aborted) return;
                 if (e.cause === "reauth") return end();
                 if ([401, 403, 404].includes(e.response?.status) || e.cause === "scope") {
+                    deny(true);
+                    delete drafts[room.id];
                     setMessages([]);
-                    setNotice("Phiên hết hạn hoặc bạn không còn quyền đọc phòng này.");
+                    setText("");
                     return;
                 }
                 failures++;
@@ -89,17 +92,29 @@ const Chat = ({ room, end, login }) => {
             controller.abort();
             clearTimeout(timer);
         };
-    }, [url, active, focused, before, refresh]);
+    }, [url, active, focused, before, refresh, denied]);
 
     const reload = () => setRefresh(n => n + 1);
     const send = () => run(async () => {
-        if (!ref.current) ref.current = Crypto.randomUUID();
-        await libraryRequest(url, "post", { content: text.trim(), send_ref: ref.current });
-        ref.current = null;
+        const draft = drafts[room.id];
+        if (!draft.send_ref) draft.send_ref = Crypto.randomUUID();
+        try {
+            await libraryRequest(url, "post", { content: text.trim(), send_ref: draft.send_ref });
+        } catch (e) {
+            if ([401, 403, 404].includes(e.response?.status) || e.cause === "scope") {
+                deny(true);
+                delete drafts[room.id];
+                setText("");
+                setMessages([]);
+            }
+            throw e;
+        }
+        if (drafts[room.id]?.send_ref === draft.send_ref) delete drafts[room.id];
         setText("");
         reload();
     });
 
+    if (denied) return <Text style={styles.error}>Phiên hết hạn hoặc bạn không còn quyền đọc phòng này.</Text>;
     return <>
         <Text style={local.label}>{room.title}</Text>
         {!!notice && <Text style={styles.error}>{notice}</Text>}
@@ -119,14 +134,15 @@ const Chat = ({ room, end, login }) => {
                     await libraryRequest("/messages/" + m.id + "/", "delete");
                     reload();
                 })}>Gỡ tin</Button>}
-            </> : <Text>Tin đã thu hồi</Text>}
+            </> : <Text style={local.text}>Tin đã thu hồi</Text>}
         </View>)}
         {!!error && <Text style={styles.error}>{error}</Text>}
         {before ? <Button onPress={() => setHistory([])}>Về tin mới nhất</Button> :
             authorized("discussion.write") ? <>
                 <TextInput mode="outlined" multiline label="Tin nhắn" accessibilityLabel="Tin nhắn"
                     editable={!busy} value={text} maxLength={2000} onChangeText={value => {
-                        ref.current = null;
+                        drafts[room.id] = { text: value,
+                            send_ref: value.trim() === text.trim() ? drafts[room.id]?.send_ref : null };
                         setText(value);
                     }} />
                 <Button mode="contained" buttonColor="#061454" loading={busy} disabled={busy || !text.trim()}

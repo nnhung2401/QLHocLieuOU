@@ -5,6 +5,7 @@ import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { web } from "./configs/Apis";
 import * as Auth from "./configs/Auth";
 import Startup from "./components/Startup";
+import Quizzes from "./screens/Quizzes";
 import Discussion from "./screens/Discussion";
 import Classes from "./screens/Classes";
 import Materials from "./screens/Materials";
@@ -158,6 +159,9 @@ const App = () => {
                     <Stack.Screen name="Profile" options={{ title: "Hồ sơ | Học liệu số" }}>
                         {props => <Profile {...props} user={user} update={setUser} login={login} end={end}
                             permission={permission} clear={() => setPermission(null)} message={message} busy={busy} />}
+                    </Stack.Screen>
+                    <Stack.Screen name="Quizzes" options={{ title: "Kiểm tra | Học liệu số" }}>
+                        {props => <Quizzes {...props} user={user} login={login} end={end} />}
                     </Stack.Screen>
                     <Stack.Screen name="Discussion" options={{ title: "Trao đổi | Học liệu số" }}>
                         {props => <Discussion {...props} user={user} login={login} end={end} />}

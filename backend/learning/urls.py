@@ -8,6 +8,7 @@ router.include_format_suffixes = False
 router.register("users", views.UserViewSet)
 
 catalog = SimpleRouter()
+catalog.register("", views.QuizViewSet, basename="quiz")
 catalog.register("", views.DiscussionViewSet, basename="discussion")
 catalog.register("classes", views.ClassViewSet, basename="class")
 catalog.register("subjects", views.SubjectViewSet, basename="subject")

@@ -13,6 +13,7 @@ from django.utils.html import format_html
 from oauth2_provider.models import Application, AccessToken, Grant, RefreshToken
 
 from .material_files import cleanup
+from .models import Quiz, QuizAttempt
 from .models import Conversation, ForumPost, MaterialPost, Message
 from .models import ClassMaterial, Enrollment, Level, LoginLink, Material, OnlineClass, Subject, Topic, User
 from .oauth import has_active_app_session, lock_user, revoke_all
@@ -348,3 +349,20 @@ class MaterialPostAdmin(ForumPostAdmin):
     @admin.display(description="Nội dung")
     def preview(self, obj):
         return "Riêng tư" if obj.visibility == "PRIVATE" else super().preview(obj)
+
+
+@admin.register(Quiz, site=admin_site)
+class QuizAdmin(ConversationAdmin):
+    list_filter = ["active"]
+    list_display = ["id", "course", "title", "active"]
+    list_select_related = ["course"]
+
+
+@admin.register(QuizAttempt, site=admin_site)
+class AttemptAdmin(ConversationAdmin):
+    list_display = ["id", "quiz_id", "started_at", "submitted_at"]
+    list_filter = []
+    actions = None
+
+    def has_change_permission(self, request, obj=None):
+        return False

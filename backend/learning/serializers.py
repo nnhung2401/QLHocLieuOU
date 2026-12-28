@@ -12,6 +12,7 @@ from PIL import Image
 from rest_framework import serializers
 from rest_framework.exceptions import APIException
 
+from .models import Choice, Quiz, QuizAttempt, QuizQuestion, Topic
 from .models import Conversation, ForumPost, MaterialPost, Message
 from .models import Level, Material, OnlineClass, Subject, Topic, User
 
@@ -347,3 +348,110 @@ class PostSerializer(DiscussionSerializer):
         model = MaterialPost
         fields = ["id", "course_id", "parent_id", "kind", "anchor", "content", "visibility", "created_at", "active"]
         extra_kwargs = {"visibility": {"required": False}}
+
+
+class ChoiceSerializer(serializers.ModelSerializer):
+    is_correct = serializers.BooleanField(write_only=True)
+
+    class Meta:
+        model = Choice
+        fields = ["id", "text", "is_correct"]
+
+    def to_internal_value(self, data):
+        if not isinstance(data, dict) or type(data.get("is_correct")) is not bool:
+            raise serializers.ValidationError({"text": "Kiểm tra lựa chọn."})
+        return super().to_internal_value(data)
+
+
+class QuestionSerializer(serializers.ModelSerializer):
+    choices = ChoiceSerializer(many=True, min_length=2)
+    topic_id = serializers.IntegerField(min_value=1, max_value=10**18)
+    position = serializers.IntegerField(min_value=1, max_value=2147483647)
+
+    class Meta:
+        model = QuizQuestion
+        fields = ["id", "position", "topic_id", "prompt", "choices"]
+
+    def validate_choices(self, choices):
+        texts = {" ".join(c["text"].split()).casefold() for c in choices}
+        if len(texts) != len(choices):
+            raise serializers.ValidationError("Các lựa chọn phải khác nhau.")
+        if sum(c["is_correct"] for c in choices) != 1:
+            raise serializers.ValidationError("Chọn đúng một đáp án.")
+        return choices
+
+
+class QuizSerializer(serializers.ModelSerializer):
+    questions = QuestionSerializer(many=True, allow_empty=False)
+    locked = serializers.BooleanField(read_only=True)
+
+    class Meta:
+        model = Quiz
+        fields = ["id", "title", "description", "active", "locked", "questions"]
+        read_only_fields = ["active"]
+
+    def validate_questions(self, rows):
+        if len({r["position"] for r in rows}) != len(rows):
+            raise serializers.ValidationError("Trùng vị trí câu hỏi.")
+        ids = {r["topic_id"] for r in rows}
+        topics = Topic.objects.select_for_update().filter(
+            pk__in=ids, active=True, subject=self.context["course"].subject_id)
+        if len(list(topics)) != len(ids):
+            raise serializers.ValidationError("Chọn chủ đề đang dùng của môn học.")
+        return rows
+
+    def create(self, data):
+        quiz = Quiz(course=self.context["course"])
+        return self.update(quiz, data)
+
+    def update(self, quiz, data):
+        questions = data.pop("questions", None)
+        super().update(quiz, data)
+        if questions is not None:
+            quiz.questions.all().delete()
+            QuizQuestion.objects.bulk_create([
+                QuizQuestion(quiz=quiz, topic_id=q["topic_id"], prompt=q["prompt"], position=q["position"])
+                for q in questions])
+            ids = dict(quiz.questions.values_list("position", "id"))
+            Choice.objects.bulk_create([Choice(question_id=ids[q["position"]], **choice)
+                                        for q in questions for choice in q["choices"]])
+        return quiz
+
+
+class AttemptSerializer(serializers.ModelSerializer):
+    title = serializers.CharField(source="quiz.title")
+    questions = QuestionSerializer(source="quiz.questions", many=True, read_only=True)
+    answers = serializers.SerializerMethodField()
+
+    class Meta:
+        model = QuizAttempt
+        fields = ["id", "version", "title", "questions", "answers"]
+
+    def get_answers(self, obj):
+        return list(obj.answers.values("question_id", "choice_id"))
+
+
+class ResultSerializer(serializers.ModelSerializer):
+    title = serializers.CharField(source="quiz.title")
+
+    class Meta:
+        model = QuizAttempt
+        fields = ["id", "title", "total_score", "submitted_at"]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        topics = {}
+        for answer in instance.answers.select_related("question__topic", "choice"):
+            topic = answer.question.topic
+            row = topics.setdefault(topic.pk, {"topic_id": topic.pk, "name": topic.name, "correct": 0, "total": 0})
+            row["total"] += 1
+            if answer.choice and answer.choice.is_correct:
+                row["correct"] += 1
+        for row in topics.values():
+            percent = row["correct"] * 100
+            row["level"] = ("Điểm mạnh" if percent >= 80 * row["total"] else
+                            "Đang củng cố" if percent >= 50 * row["total"] else "Cần cải thiện")
+            row["percent"] = round(percent / row["total"], 2)
+        data.update(topics=list(topics.values()), total=sum(t["total"] for t in topics.values()),
+                    correct=sum(t["correct"] for t in topics.values()))
+        return data
